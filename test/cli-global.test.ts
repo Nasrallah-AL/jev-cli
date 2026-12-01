@@ -87,6 +87,15 @@ describe("global behavior", () => {
     expect(r.stderr).toMatch(/No credentials found/);
   });
 
+  test("jev-preview on OpenRouter is refused before any request", async () => {
+    const r = await h.run(["screen", "hello", "-P", "openrouter", "-m", "jev-preview"], {
+      noApi: true,
+      env: { OPENROUTER_API_KEY: "sk-or-test" },
+    });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/OpenRouter has no jev-preview build/);
+  });
+
   test("bad API key surfaces the HTTP status", async () => {
     const r = await h.run(["screen", "hello"], { env: { TYPESAFE_API_KEY: "wrong" } });
     expect(r.code).toBe(1);

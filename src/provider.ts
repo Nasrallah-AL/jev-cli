@@ -93,8 +93,13 @@ interface CloudflareBody extends ProxyBody {
 }
 const REFERER = "https://github.com/Nasrallah-AL/jev-cli";
 
-/** OpenRouter has no `latest` alias; map it to the current pinned release. */
-export const OPENROUTER_LATEST = "jev-1.13";
+/**
+ * OpenRouter lists Jev under minor-version slugs (`typesafe/jev-1.14`) and has
+ * no `jev-latest` or `jev-preview` slug, so `jev-latest` maps to the release
+ * TypeSafe's `jev-latest` points at. Bump this when that alias moves; the slug
+ * must answer at https://openrouter.ai/api/v1/models/typesafe/<slug>/endpoints.
+ */
+export const OPENROUTER_LATEST = "jev-1.14";
 
 /** Decide which transport to use from explicit choice plus available credentials. */
 export function resolveProvider(env: NodeJS.ProcessEnv, explicit: ProviderName = "auto"): ResolvedProvider {
@@ -145,8 +150,16 @@ export function resolveProvider(env: NodeJS.ProcessEnv, explicit: ProviderName =
 /** Model slug as each proxy expects it. */
 export function providerModel(provider: ResolvedProvider, model: string): string {
   if (provider === "openrouter") {
-    const effective = model === "jev-latest" ? OPENROUTER_LATEST : model;
-    return effective.startsWith("typesafe/") ? effective : `typesafe/${effective}`;
+    if (model.startsWith("typesafe/")) return model;
+    if (model === "jev-preview") {
+      throw new CliError(
+        `OpenRouter has no jev-preview build. Use -m jev-latest (typesafe/${OPENROUTER_LATEST} there), ` +
+          "a pinned version, or -P typesafe for the preview alias.",
+      );
+    }
+    // TypeSafe's pinned ids carry a patch number (`jev-1.14.0`); OpenRouter's slugs stop at the minor.
+    const effective = model === "jev-latest" ? OPENROUTER_LATEST : model.replace(/^(jev-\d+\.\d+)\.0$/, "$1");
+    return `typesafe/${effective}`;
   }
   if (provider === "cloudflare") {
     if (model.startsWith("typesafe/")) return model;

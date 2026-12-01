@@ -69,11 +69,26 @@ describe("validateAnswers", () => {
 describe("providerModel", () => {
   test("maps aliases per provider", () => {
     expect(providerModel("typesafe", "jev-latest")).toBe("jev-latest");
-    expect(providerModel("openrouter", "jev-latest")).toBe(`typesafe/${OPENROUTER_LATEST}`);
     expect(providerModel("openrouter", "jev-1.12")).toBe("typesafe/jev-1.12");
     expect(providerModel("openrouter", "typesafe/jev-1.12")).toBe("typesafe/jev-1.12");
     expect(providerModel("cloudflare", "jev-latest")).toBe("typesafe/jev");
     expect(providerModel("cloudflare", "jev-1.13")).toBe("typesafe/jev-1.13");
+  });
+
+  test("openrouter: jev-latest is the release TypeSafe's jev-latest points at", () => {
+    expect(OPENROUTER_LATEST).toBe("jev-1.14");
+    expect(providerModel("openrouter", "jev-latest")).toBe("typesafe/jev-1.14");
+  });
+
+  test("openrouter: a pinned TypeSafe id maps to OpenRouter's minor-version slug", () => {
+    expect(providerModel("openrouter", "jev-1.14.0")).toBe("typesafe/jev-1.14");
+    expect(providerModel("openrouter", "jev-1.13.0")).toBe("typesafe/jev-1.13");
+    expect(providerModel("openrouter", "jev-1.14.2")).toBe("typesafe/jev-1.14.2");
+  });
+
+  test("openrouter: jev-preview is refused instead of sent as a slug that does not exist", () => {
+    expect(() => providerModel("openrouter", "jev-preview")).toThrow(/no jev-preview build.*-P typesafe/);
+    expect(providerModel("typesafe", "jev-preview")).toBe("jev-preview");
   });
 });
 
@@ -126,7 +141,7 @@ describe("createAsk", () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       expect(url).toBe("https://openrouter.ai/api/alpha/decisions");
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-or-abc");
-      expect(JSON.parse(String(init?.body)).model).toBe(`typesafe/${OPENROUTER_LATEST}`);
+      expect(JSON.parse(String(init?.body)).model).toBe("typesafe/jev-1.14");
       return jsonResponse({ answers: { q: { type: "noul", noul: 0.9 } } });
     });
     const notices: string[] = [];

@@ -62,7 +62,7 @@ Settings resolve in this order, later wins: built-in defaults, config file, envi
 | Provider | Notes |
 | --- | --- |
 | TypeSafe (direct) | Recommended. Lowest latency, `jev-latest` and `jev-preview` aliases, pinned versions, automatic retries with backoff, zstd-compressed requests. The only provider for images, `locate`, and `--long-context`. |
-| OpenRouter | Alpha endpoint. Pinned versions only, so `jev-latest` maps to `typesafe/jev-1.13`. Adds a hop. |
+| OpenRouter | Alpha endpoint. Minor-version slugs only: `jev-latest` maps to `typesafe/jev-1.14` (the release TypeSafe's `jev-latest` points at), and a pinned `jev-1.14.0` is sent as `typesafe/jev-1.14`. `jev-preview` is refused, since OpenRouter has no preview build. Adds a hop. |
 | Cloudflare Workers AI | Single `typesafe/jev` alias, no version pinning. Adds a hop. |
 
 With the default `auto` and no TypeSafe key, an `OPENROUTER_API_KEY` or Cloudflare pair already in your

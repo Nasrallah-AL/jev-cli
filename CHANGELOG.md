@@ -7,6 +7,11 @@ breaking changes to flags or JSON output; they are called out below.
 
 ## [Unreleased]
 
+### Fixed
+
+- `-P openrouter`: `jev-latest` now maps to `typesafe/jev-1.14`. It was still `typesafe/jev-1.13`, so OpenRouter runs answered with an older model than TypeSafe direct after TypeSafe moved `jev-latest` to 1.14 on 2026-10-24.
+- `-P openrouter`: a pinned TypeSafe id such as `-m jev-1.14.0` is sent as OpenRouter's `typesafe/jev-1.14` slug instead of `typesafe/jev-1.14.0`, which OpenRouter does not list. `-m jev-preview` is refused up front (exit 1), since OpenRouter has no preview build.
+
 ## [0.3.0] - 2026-11-08
 
 Catches up with Jev 1.14 and `@typesafe-ai/sdk` 0.7.0 (2026-10-14): images, Box questions, and long context.
