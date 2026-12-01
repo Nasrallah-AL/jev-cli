@@ -155,6 +155,52 @@ export function parseProbability(name: string, raw: string | number | undefined,
   return n;
 }
 
+/**
+ * The auto/review gate of a Choice-based result. `minProbability`, when set, gates
+ * on the probability of the option acted on; otherwise `minConfidence` gates on
+ * `confidence`. TypeSafe recommends the probability: the same confidence means a
+ * different top probability with two options than with ten.
+ */
+export interface ChoiceGate {
+  minConfidence: number;
+  minProbability?: number;
+}
+
+export function choiceAction(
+  probability: number | null,
+  confidence: number | null,
+  gate: ChoiceGate,
+): "auto" | "review" {
+  if (gate.minProbability !== undefined) {
+    return probability !== null && probability >= gate.minProbability ? "auto" : "review";
+  }
+  return confidence !== null && confidence >= gate.minConfidence ? "auto" : "review";
+}
+
+/**
+ * Resolve `--min-confidence` / `--min-probability` over the config. The flags are
+ * alternatives; an explicit `--min-confidence` also overrides a configured
+ * `minProbability`, so a one-off run can go back to the confidence gate.
+ */
+export function parseChoiceGate(
+  flags: { minConfidence?: string; minProbability?: string },
+  config: ChoiceGate,
+): ChoiceGate {
+  if (flags.minConfidence !== undefined && flags.minProbability !== undefined) {
+    throw new Error("--min-confidence and --min-probability are alternatives; pass one.");
+  }
+  if (flags.minProbability !== undefined) {
+    return {
+      minConfidence: config.minConfidence,
+      minProbability: parseProbability("--min-probability", flags.minProbability, 0),
+    };
+  }
+  if (flags.minConfidence !== undefined) {
+    return { minConfidence: parseProbability("--min-confidence", flags.minConfidence, 0) };
+  }
+  return { minConfidence: config.minConfidence, minProbability: config.minProbability };
+}
+
 /** Split an array into consecutive groups of at most `size`. */
 export function chunk<T>(items: readonly T[], size: number): T[][] {
   if (size < 1) throw new Error("chunk size must be at least 1");

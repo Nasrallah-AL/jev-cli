@@ -25,11 +25,13 @@ export const partialConfigSchema = z.object({
       absent: prob.optional(),
     })
     .optional(),
-  classify: z.object({ minConfidence: prob.optional(), threshold: prob.optional() }).optional(),
-  extract: z.object({ minConfidence: prob.optional() }).optional(),
+  classify: z
+    .object({ minConfidence: prob.optional(), minProbability: prob.optional(), threshold: prob.optional() })
+    .optional(),
+  extract: z.object({ minConfidence: prob.optional(), minProbability: prob.optional() }).optional(),
   batch: z.object({ concurrency: z.number().int().min(1).max(64).optional() }).optional(),
   rerank: z.object({ topK: z.number().int().min(1).max(250).optional(), min: prob.optional() }).optional(),
-  route: z.object({ minConfidence: prob.optional() }).optional(),
+  route: z.object({ minConfidence: prob.optional(), minProbability: prob.optional() }).optional(),
   locate: z.object({ presentAt: prob.optional(), minConfidence: prob.optional() }).optional(),
   compact: z
     .object({
@@ -60,13 +62,20 @@ export const configSchema = z.object({
       absent: prob.default(0.35),
     })
     .prefault({}),
-  classify: z.object({ minConfidence: prob.default(0.6), threshold: prob.default(0.5) }).prefault({}),
-  extract: z.object({ minConfidence: prob.default(0.6) }).prefault({}),
+  classify: z
+    .object({
+      minConfidence: prob.default(0.6),
+      // No default: unset keeps the confidence gate. See choiceAction in lib.ts.
+      minProbability: prob.optional(),
+      threshold: prob.default(0.5),
+    })
+    .prefault({}),
+  extract: z.object({ minConfidence: prob.default(0.6), minProbability: prob.optional() }).prefault({}),
   batch: z.object({ concurrency: z.number().int().min(1).max(64).default(4) }).prefault({}),
   rerank: z
     .object({ topK: z.number().int().min(1).max(250).default(10), min: prob.default(0.5) })
     .prefault({}),
-  route: z.object({ minConfidence: prob.default(0.6) }).prefault({}),
+  route: z.object({ minConfidence: prob.default(0.6), minProbability: prob.optional() }).prefault({}),
   locate: z.object({ presentAt: prob.default(0.5), minConfidence: prob.default(0.5) }).prefault({}),
   compact: z
     .object({

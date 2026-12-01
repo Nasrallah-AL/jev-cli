@@ -14,9 +14,9 @@ Label issues, route tickets, tag content, sort documents into a catalog. Prefer 
 
 | Mode | Flag | Returns |
 | --- | --- | --- |
-| Single (default) | `--labels a,b:description,c` | One `label`, `confidence`, full `probabilities`, `action` (`auto` or `review`) |
+| Single (default) | `--labels a,b:description,c` | One `label`, its `probability`, `confidence`, full `probabilities`, `action` (`auto` or `review`) |
 | Multi | `--multi` | One probability per label; `applied` lists those at or above `--threshold` |
-| Taxonomy | `--taxonomy @tree.json` | A `path` decided one level per request, with per-level confidence |
+| Taxonomy | `--taxonomy @tree.json` | A `path` decided one level per request, with per-level probability and confidence. The path's `probability` is the product of the steps' |
 
 ## Options
 
@@ -30,6 +30,7 @@ Label issues, route tickets, tag content, sort documents into a catalog. Prefer 
 | `--other` | Add an `other` option so the model can say nothing fits (single and taxonomy) | off |
 | `-i, --instructions <text>` | Replace the default question | |
 | `--min-confidence <p>` | Below this confidence the result is `review` | `0.6` |
+| `--min-probability <p>` | Gate on the label's (or path's) probability instead of confidence. Recommended; `0.7` is a reasonable start. Not combinable with `--min-confidence`. | off |
 | `--threshold <p>` | Multi: probability at or above which a label applies | `0.5` |
 | `--state-json` | Treat the input as JSON | |
 | `--image <path>` | Classify a PNG or JPEG. Sent in the state as `image`; text, if given, goes with it as `text`. Not batchable. TypeSafe direct only. | |
@@ -43,14 +44,18 @@ jev classify "Login fails after the latest update" \
 ```
 
 ```text
-bug  conf 0.91  auto
+bug  p 0.93  conf 0.91  auto
 [bug 0.93, question 0.04, feature 0.02, other 0.01]
 ```
+
+The JSON adds `min_confidence` and `min_probability`; `min_probability` is `null` unless the probability is the gate.
 
 ## Tips
 
 - Put your domain rules in the label descriptions, not in the label names.
 - Always add `--other` unless every input is known to fit a label.
+- Gate with `--min-probability` when `action` drives something. `confidence` measures how concentrated the answer is, so the same value means 0.75 on top with two labels but 0.55 with ten. The probability reads as risk: `0.7` means wrong about three times in ten.
+- With `--taxonomy`, every level must be right, so the path probability compounds: three levels at 0.9 give 0.73.
 - A taxonomy costs one request per level. Leaf lists (`["os", "app"]`) are shorthand for `{"os": null, "app": null}`.
 
 Patterns: [classification using confidence](https://docs.typesafe.ai/cookbooks/classification_using_confidence), [hierarchical classification](https://docs.typesafe.ai/cookbooks/hierarchical_classification).

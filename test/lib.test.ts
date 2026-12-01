@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
+  choiceAction,
   ensureUniqueIds,
   existsVerdict,
   limitConcurrency,
   MAX_CANDIDATES,
+  parseChoiceGate,
   parseFailOn,
   parseProbability,
   RELATION_TO_VERDICT,
@@ -104,6 +106,37 @@ describe("flag parsers", () => {
     expect(parseProbability("--x", "0.75", 0.5)).toBe(0.75);
     expect(() => parseProbability("--x", "1.5", 0.5)).toThrow(/between 0 and 1/);
     expect(() => parseProbability("--x", "abc", 0.5)).toThrow();
+  });
+});
+
+describe("choice gate", () => {
+  test("choiceAction gates on confidence by default and on probability once minProbability is set", () => {
+    // Two options at 0.75 / 0.25: confidence 0.5. Ten options with 0.55 on top: also 0.5.
+    expect(choiceAction(0.75, 0.5, { minConfidence: 0.6 })).toBe("review");
+    expect(choiceAction(0.75, 0.5, { minConfidence: 0.6, minProbability: 0.7 })).toBe("auto");
+    expect(choiceAction(0.55, 0.5, { minConfidence: 0.6, minProbability: 0.7 })).toBe("review");
+    expect(choiceAction(0.7, 0.4, { minConfidence: 0.6, minProbability: 0.7 })).toBe("auto");
+    expect(choiceAction(null, 0.99, { minConfidence: 0.6, minProbability: 0.7 })).toBe("review");
+    expect(choiceAction(0.99, null, { minConfidence: 0.6 })).toBe("review");
+  });
+
+  test("parseChoiceGate: flags over config, the two flags are alternatives", () => {
+    const config = { minConfidence: 0.6, minProbability: 0.8 };
+    expect(parseChoiceGate({}, { minConfidence: 0.6 })).toEqual({
+      minConfidence: 0.6,
+      minProbability: undefined,
+    });
+    expect(parseChoiceGate({}, config)).toEqual(config);
+    expect(parseChoiceGate({ minProbability: "0.7" }, config)).toEqual({
+      minConfidence: 0.6,
+      minProbability: 0.7,
+    });
+    // An explicit --min-confidence goes back to the confidence gate even when the file sets minProbability.
+    expect(parseChoiceGate({ minConfidence: "0.5" }, config)).toEqual({ minConfidence: 0.5 });
+    expect(() => parseChoiceGate({ minConfidence: "0.5", minProbability: "0.7" }, config)).toThrow(
+      /alternatives; pass one/,
+    );
+    expect(() => parseChoiceGate({ minProbability: "7" }, config)).toThrow(/--min-probability must be/);
   });
 });
 

@@ -6,7 +6,7 @@
 import { choice, noul, score } from "@typesafe-ai/sdk";
 import { z } from "zod";
 import { formatZodError } from "../config.js";
-import { sanitizeId } from "../lib.js";
+import { type ChoiceGate, choiceAction, sanitizeId } from "../lib.js";
 import type { AskFn, Usage } from "../provider.js";
 
 const entry = z.union([z.string(), z.null()]);
@@ -75,11 +75,10 @@ export function parseHandlerList(raw: string): Handlers {
   );
 }
 
-export interface RouteInput {
+export interface RouteInput extends ChoiceGate {
   request: unknown;
   handlers: Handlers;
   instructions?: string;
-  minConfidence: number;
 }
 
 export interface RoutedArg {
@@ -96,10 +95,14 @@ export interface RouteOutput {
   provider: string;
   handler: string | null;
   confidence: number | null;
+  /** Probability of the chosen handler (or of `none`). */
+  probability: number | null;
   action: "auto" | "review" | "none";
   probabilities: Record<string, number>;
   args: Record<string, RoutedArg>;
   min_confidence: number;
+  /** Set when the gate is on `probability`; null when it is on `confidence`. */
+  min_probability: number | null;
   usage: Usage;
 }
 
@@ -146,6 +149,8 @@ export async function runRoute(ask: AskFn, input: RouteInput): Promise<RouteOutp
   const chosen: string | undefined = h?.choice;
   const confidence: number | null = typeof h?.confidence === "number" ? h.confidence : null;
   const probabilities: Record<string, number> = h?.probabilities ?? {};
+  const probability: number | null =
+    chosen !== undefined && typeof probabilities[chosen] === "number" ? probabilities[chosen] : null;
 
   const args: Record<string, RoutedArg> = {};
   if (chosen && chosen !== NONE_HANDLER && input.handlers[chosen]) {
@@ -184,15 +189,12 @@ export async function runRoute(ask: AskFn, input: RouteInput): Promise<RouteOutp
     provider,
     handler,
     confidence,
-    action:
-      handler === null
-        ? "none"
-        : confidence !== null && confidence >= input.minConfidence
-          ? "auto"
-          : "review",
+    probability,
+    action: handler === null ? "none" : choiceAction(probability, confidence, input),
     probabilities,
     args,
     min_confidence: input.minConfidence,
+    min_probability: input.minProbability ?? null,
     usage,
   };
 }

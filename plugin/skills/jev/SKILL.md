@@ -200,9 +200,11 @@ jev classify @post.md --multi -l security,performance,docs --json          # one
 jev classify @item.txt --taxonomy @tree.json --other --json                # walks a hierarchy level by level
 ```
 
-Result (single): `label`, `confidence`, `action` (`auto` | `review`), `probabilities`. Multi:
-`labels[]` with `probability` and `applies`, plus `applied[]`. Taxonomy: `path[]`, `steps[]`,
-lowest `confidence`, `stopped_at_other`.
+Result (single): `label`, `probability` (of that label), `confidence`, `action` (`auto` |
+`review`), `probabilities`. Multi: `labels[]` with `probability` and `applies`, plus `applied[]`.
+Taxonomy: `path[]`, `steps[]`, `probability` (product of the steps), lowest `confidence`,
+`stopped_at_other`. Gate with `--min-probability 0.7` rather than `--min-confidence` when the
+`action` matters (see "Reading probabilities and confidence").
 
 Prefer `classify` over `ask --choice` when the task is "pick a bucket": it adds `--other`,
 confidence gating, multi-label, and hierarchies. Always pass `--other` unless every input is
@@ -218,7 +220,8 @@ jev extract @email.txt --want "sender=email:the sender" --want "reply_by=date:th
 
 Builtins: `email`, `phone`, `url`, `amount`, `date`, `percent`, `number`. Custom:
 `name=/regex/:description`. Result: `fields.<name>` with `value` (verbatim), `normalized`,
-`confidence`, `action` (`auto` | `review` | `none`), `candidates` (count found).
+`probability`, `confidence`, `action` (`auto` | `review` | `none`), `candidates` (count found).
+`--min-probability <p>` gates on `probability` instead of `confidence`.
 
 The model can only choose among spans the regex found, so it cannot invent values. If a field
 comes back `none` with `candidates: 0`, the pattern did not match; widen the regex or check the
@@ -310,6 +313,11 @@ you per-row results to filter with `jq`.
 - Noul near 0.5 means "as likely yes as no", not "medium". Threshold it for your decision.
 - Choice/score `confidence` measures how concentrated the distribution is. Low confidence means
   the options were close; look at `probabilities` before deciding.
+- To act on a Choice, threshold the chosen option's `probability`, not `confidence`: the same
+  confidence is a different top probability with two options than with ten. `classify`, `route`
+  and `extract` take `--min-probability <p>` (0.7 is a reasonable start) for exactly this; without
+  it they gate on `--min-confidence` (default 0.6). `min_probability` in the output says which
+  gate applied (null means confidence).
 - A Box `confidence` is about the box, not about presence; `locate`'s `present` answers "is it there".
 - Defaults (auto-accept 0.8, block 0.75, review 0.25, exists 0.7/0.35, locate present 0.5) are cookbook starting
   points. Adjust per task with the flags; explain the choice if it matters.

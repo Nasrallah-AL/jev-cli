@@ -22,6 +22,7 @@ const label = await runClassify(ask, {
   labels: [{ label: "billing", description: null }, { label: "technical", description: null }],
   other: true,
   minConfidence: 0.6,
+  minProbability: 0.7, // gate on the label's probability; omit to gate on confidence
 });
 ```
 

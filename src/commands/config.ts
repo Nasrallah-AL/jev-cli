@@ -59,13 +59,19 @@ export async function configShow(ctx: CommandContext, rawEnv: NodeJS.ProcessEnv)
         `${ctx.config.find.topK} / ${ctx.config.find.found} / ${ctx.config.find.absent}`,
       ],
       [
-        "classify.minConfidence / threshold",
-        `${ctx.config.classify.minConfidence} / ${ctx.config.classify.threshold}`,
+        "classify.minConfidence / minProbability / threshold",
+        `${ctx.config.classify.minConfidence} / ${ctx.config.classify.minProbability ?? "unset"} / ${ctx.config.classify.threshold}`,
       ],
-      ["extract.minConfidence", String(ctx.config.extract.minConfidence)],
+      [
+        "extract.minConfidence / minProbability",
+        `${ctx.config.extract.minConfidence} / ${ctx.config.extract.minProbability ?? "unset"}`,
+      ],
       ["batch.concurrency", String(ctx.config.batch.concurrency)],
       ["rerank.topK / min", `${ctx.config.rerank.topK} / ${ctx.config.rerank.min}`],
-      ["route.minConfidence", String(ctx.config.route.minConfidence)],
+      [
+        "route.minConfidence / minProbability",
+        `${ctx.config.route.minConfidence} / ${ctx.config.route.minProbability ?? "unset"}`,
+      ],
       [
         "compact.keepThreshold / preserveRecent / minReduction",
         `${ctx.config.compact.keepThreshold} / ${ctx.config.compact.preserveRecent} / ${ctx.config.compact.minReduction}`,

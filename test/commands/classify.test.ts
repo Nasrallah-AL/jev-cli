@@ -81,6 +81,28 @@ describe("classify: core / single", () => {
     expect(classifyFailed(out, ["other"])).toBe(false);
   });
 
+  test("--min-probability gates on the chosen label's probability, which confidence understates", async () => {
+    // Ten labels with 0.72 on top: confidence (0.72 - 0.1) / 0.9 = 0.69.
+    const ten = Array.from({ length: 10 }, (_, i) => ({ label: `l${i}`, description: null }));
+    const probabilities = Object.fromEntries(ten.map((l, i) => [l.label, i === 0 ? 0.72 : 0.28 / 9]));
+    const answer = { label: { type: "choice", choice: "l0", confidence: 0.69, probabilities } };
+    const base = { text: "t", labels: ten, other: false, minConfidence: 0.7 };
+
+    const byConfidence = await runClassify(fakeAsk(answer).ask, base);
+    expect(byConfidence).toMatchObject({ probability: 0.72, action: "review", min_probability: null });
+
+    const byProbability = await runClassify(fakeAsk(answer).ask, { ...base, minProbability: 0.7 });
+    expect(byProbability).toMatchObject({
+      probability: 0.72,
+      confidence: 0.69,
+      action: "auto",
+      min_confidence: 0.7,
+      min_probability: 0.7,
+    });
+    const strict = await runClassify(fakeAsk(answer).ask, { ...base, minProbability: 0.8 });
+    expect(strict.action).toBe("review");
+  });
+
   test("other label is reported and can fail", async () => {
     const { ask } = fakeAsk({ label: pick("other") });
     const out = await runClassify(ask, { text: "t", labels: two, other: true, minConfidence: 0.6 });
@@ -157,6 +179,23 @@ describe("classify: core / taxonomy", () => {
     );
   });
 
+  test("path probability is the product of the step probabilities and can be the gate", async () => {
+    const { ask } = fakeAsk((q) => {
+      const keys = Object.keys((q.label as { criteria: object }).criteria);
+      if (keys.includes("software")) return { label: pick("software", 0.95) };
+      if (keys.includes("app")) return { label: pick("app", 0.9) };
+      return { label: pick("web", 0.8) };
+    });
+    const input = { text: "t", taxonomy, other: false, minConfidence: 0.6 };
+    const out = await runClassifyTaxonomy(ask, { ...input, minProbability: 0.7 });
+    expect(out.steps.map((s) => s.probability)).toEqual([0.95, 0.9, 0.8]);
+    expect(out.probability).toBe(0.684);
+    expect(out).toMatchObject({ confidence: 0.8, action: "review", min_probability: 0.7 });
+    // Every step clears 0.7 on its own; only the path probability shows the compounded risk.
+    expect((await runClassifyTaxonomy(ask, input)).action).toBe("auto");
+    expect((await runClassifyTaxonomy(ask, { ...input, minProbability: 0.65 })).action).toBe("auto");
+  });
+
   test("stops at other and flags review", async () => {
     const { ask } = fakeAsk((q) => {
       const keys = Object.keys((q.label as { criteria: object }).criteria);
@@ -195,7 +234,7 @@ describe("classify: cli", () => {
       "--other",
     ]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toMatch(/^bug\s+conf 0\.88\s+auto/);
+    expect(r.stdout).toMatch(/^bug\s+p 0\.90\s+conf 0\.88\s+auto/);
     const j = await h.run(["classify", "x", "-l", "a,b", "--json"]);
     expect(JSON.parse(j.stdout)).toMatchObject({
       command: "classify",
@@ -219,6 +258,61 @@ describe("classify: cli", () => {
     ]);
     expect(r.code).toBe(2);
     expect(JSON.parse(r.stdout).action).toBe("review");
+  });
+
+  test("--min-probability gates on the label's probability; the two gate flags are alternatives", async () => {
+    // autoAnswer: probability 0.9, confidence 0.88.
+    const pass = await h.run([
+      "classify",
+      "x",
+      "-l",
+      "a,b",
+      "--min-probability",
+      "0.89",
+      "--fail-on",
+      "review",
+      "--json",
+    ]);
+    expect(pass.code).toBe(0);
+    expect(JSON.parse(pass.stdout)).toMatchObject({
+      probability: 0.9,
+      action: "auto",
+      min_confidence: 0.6,
+      min_probability: 0.89,
+    });
+    const strict = await h.run([
+      "classify",
+      "x",
+      "-l",
+      "a,b",
+      "--min-probability",
+      "0.95",
+      "--fail-on",
+      "review",
+    ]);
+    expect(strict.code).toBe(2);
+    const both = await h.run([
+      "classify",
+      "x",
+      "-l",
+      "a,b",
+      "--min-probability",
+      "0.7",
+      "--min-confidence",
+      "0.6",
+    ]);
+    expect(both.code).toBe(1);
+    expect(both.stderr).toMatch(/alternatives; pass one/);
+  });
+
+  test("config minProbability applies; an explicit --min-confidence overrides it", async () => {
+    const cfg = join(h.dir(), "config.json");
+    writeFileSync(cfg, JSON.stringify({ classify: { minProbability: 0.95 } }));
+    const env = { JEV_CONFIG: cfg };
+    const fromFile = await h.run(["classify", "x", "-l", "a,b", "--json"], { env });
+    expect(JSON.parse(fromFile.stdout)).toMatchObject({ action: "review", min_probability: 0.95 });
+    const back = await h.run(["classify", "x", "-l", "a,b", "--min-confidence", "0.6", "--json"], { env });
+    expect(JSON.parse(back.stdout)).toMatchObject({ action: "auto", min_probability: null });
   });
 
   test("--multi returns per-label probabilities; --fail-on unlabeled exits 2 when nothing applies", async () => {

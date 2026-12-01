@@ -3,6 +3,7 @@
 // Pattern: pre_parsed_value_extraction_cookbook, date_extraction_cookbook.
 
 import { choice } from "@typesafe-ai/sdk";
+import { type ChoiceGate, choiceAction } from "../lib.js";
 import type { AskFn, Usage } from "../provider.js";
 
 export interface FieldSpec {
@@ -134,12 +135,11 @@ export function findCandidates(text: string, spec: FieldSpec): string[] {
   return out;
 }
 
-export interface ExtractInput {
+export interface ExtractInput extends ChoiceGate {
   text: string;
   fields: FieldSpec[];
   /** Optional context, e.g. "an invoice from a supplier". */
   context?: string;
-  minConfidence: number;
 }
 
 export interface ExtractedField {
@@ -158,6 +158,8 @@ export interface ExtractOutput {
   provider: string;
   fields: Record<string, ExtractedField>;
   min_confidence: number;
+  /** Set when the gate is on `probability`; null when it is on `confidence`. */
+  min_probability: number | null;
   usage: Usage;
 }
 
@@ -248,11 +250,19 @@ export async function runExtract(ask: AskFn, input: ExtractInput): Promise<Extra
       normalized,
       probability,
       confidence,
-      action: confidence !== null && confidence >= input.minConfidence ? "auto" : "review",
+      action: choiceAction(probability, confidence, input),
       candidates: found.length,
     };
   }
-  return { command: "extract", model, provider, fields, min_confidence: input.minConfidence, usage };
+  return {
+    command: "extract",
+    model,
+    provider,
+    fields,
+    min_confidence: input.minConfidence,
+    min_probability: input.minProbability ?? null,
+    usage,
+  };
 }
 
 export const EXTRACT_FAIL_CONDITIONS = ["review", "missing"] as const;

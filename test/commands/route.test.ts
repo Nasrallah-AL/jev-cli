@@ -92,6 +92,44 @@ describe("route: core", () => {
   });
 });
 
+describe("route: core / probability gate", () => {
+  const handlers = { refund: { description: null, args: {} }, cancel: { description: null, args: {} } };
+  // Three options (refund, cancel, none) with 0.7 on top: confidence (0.7 - 1/3) / (2/3) = 0.55.
+  const answer = {
+    handler: {
+      type: "choice",
+      choice: "refund",
+      confidence: 0.55,
+      probabilities: { refund: 0.7, cancel: 0.2, none: 0.1 },
+    },
+  };
+
+  test("reports the chosen handler's probability; --min-probability makes it the gate", async () => {
+    const byConfidence = await runRoute(fakeAsk(answer).ask, { request: "r", handlers, minConfidence: 0.6 });
+    expect(byConfidence).toMatchObject({ probability: 0.7, action: "review", min_probability: null });
+    const byProbability = await runRoute(fakeAsk(answer).ask, {
+      request: "r",
+      handlers,
+      minConfidence: 0.6,
+      minProbability: 0.7,
+    });
+    expect(byProbability).toMatchObject({ probability: 0.7, action: "auto", min_probability: 0.7 });
+  });
+
+  test("none stays unrouted whatever the gate", async () => {
+    const none = {
+      handler: { ...answer.handler, choice: "none", probabilities: { none: 0.9, refund: 0.1 } },
+    };
+    const out = await runRoute(fakeAsk(none).ask, {
+      request: "r",
+      handlers,
+      minConfidence: 0.6,
+      minProbability: 0.5,
+    });
+    expect(out).toMatchObject({ handler: null, probability: 0.9, action: "none" });
+  });
+});
+
 describe("route: cli", () => {
   // choice -> first option at 0.88
   const h = cliHarness();
@@ -104,7 +142,7 @@ describe("route: cli", () => {
       "refund:money back,cancel:stop an order,support",
     ]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toMatch(/^refund\s+conf 0\.88\s+auto/);
+    expect(r.stdout).toMatch(/^refund\s+p 0\.90\s+conf 0\.88\s+auto/);
     expect(r.stdout).toContain("none 0.");
   });
 
@@ -134,6 +172,16 @@ describe("route: cli", () => {
   test("--fail-on review exits 2 under a strict --min-confidence; --dry-run; usage errors", async () => {
     expect(
       (await h.run(["route", "x", "-H", "a,b", "--min-confidence", "0.95", "--fail-on", "review"])).code,
+    ).toBe(2);
+    // autoAnswer: probability 0.9, confidence 0.88.
+    const byProbability = await h.run(["route", "x", "-H", "a,b", "--min-probability", "0.89", "--json"]);
+    expect(JSON.parse(byProbability.stdout)).toMatchObject({
+      probability: 0.9,
+      action: "auto",
+      min_probability: 0.89,
+    });
+    expect(
+      (await h.run(["route", "x", "-H", "a,b", "--min-probability", "0.95", "--fail-on", "review"])).code,
     ).toBe(2);
     const d = await h.run(["route", "x", "-H", "a:one,b", "--dry-run"]);
     expect(JSON.parse(d.stdout).questions.handler.criteria).toEqual({

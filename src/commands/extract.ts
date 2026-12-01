@@ -13,13 +13,14 @@ import {
 } from "../core/extract.js";
 import { CliError, EXIT } from "../errors.js";
 import { readInput, readStdin } from "../input.js";
-import { parseFailOn, parseProbability } from "../lib.js";
+import { parseChoiceGate, parseFailOn } from "../lib.js";
 import { clip, emit, formatProbability, paint, type View } from "../output.js";
 
 export interface ExtractFlags {
   want?: string[];
   context?: string;
   minConfidence?: string;
+  minProbability?: string;
   failOn?: string;
 }
 
@@ -59,11 +60,7 @@ export async function extractAction(
 ): Promise<number> {
   const fields = resolveFields(flags);
   const text = resolveExtractText(positional);
-  const minConfidence = parseProbability(
-    "--min-confidence",
-    flags.minConfidence,
-    ctx.config.extract.minConfidence,
-  );
+  const gate = parseChoiceGate(flags, ctx.config.extract);
   const failOn = parseFailOn(flags.failOn, EXTRACT_FAIL_CONDITIONS, []);
 
   if (ctx.dryRun) {
@@ -72,7 +69,7 @@ export async function extractAction(
     return EXIT.OK;
   }
 
-  const output = await runExtract(ctx.ask(), { text, fields, context: flags.context, minConfidence });
+  const output = await runExtract(ctx.ask(), { text, fields, context: flags.context, ...gate });
   emit(ctx.output, output, () => renderExtract(output, ctx));
   return extractFailed(output, failOn) ? EXIT.JUDGMENT : EXIT.OK;
 }
@@ -92,9 +89,11 @@ export function renderExtract(out: ExtractOutput, ctx: CommandContext): View {
         ? paint(c, "dim", `none${f.reason ? ` (${f.reason})` : ""}`)
         : "auto",
     String(f.candidates),
+    // Last, so positional CSV/TSV readers of the earlier columns keep working.
+    formatProbability(f.probability),
   ]);
   return {
-    table: { columns: ["Field", "Value", "Normalized", "Conf", "Action", "Cands"], rows },
+    table: { columns: ["Field", "Value", "Normalized", "Conf", "Action", "Cands", "Prob"], rows },
     usage: { usage: out.usage, model: out.model, provider: out.provider },
   };
 }
@@ -102,18 +101,14 @@ export function renderExtract(out: ExtractOutput, ctx: CommandContext): View {
 /** Batch: each row's text is extracted with the shared field specs. */
 export function prepareExtractBatch(flags: ExtractFlags, ctx: CommandContext): BatchItemRunner {
   const fields = resolveFields(flags);
-  const minConfidence = parseProbability(
-    "--min-confidence",
-    flags.minConfidence,
-    ctx.config.extract.minConfidence,
-  );
+  const gate = parseChoiceGate(flags, ctx.config.extract);
   const failOn = parseFailOn(flags.failOn, EXTRACT_FAIL_CONDITIONS, []);
   return async (row) => {
     const output = await runExtract(ctx.ask(), {
       text: row.text,
       fields,
       context: flags.context,
-      minConfidence,
+      ...gate,
     });
     return { output, failed: extractFailed(output, failOn) };
   };
@@ -132,6 +127,10 @@ export function registerExtract(
     .option("-w, --want <field>", "field to extract (repeatable, or comma-separated builtins)", collect, [])
     .option("-c, --context <text>", 'what the document is, e.g. "supplier invoice"; sharpens the questions')
     .option("--min-confidence <p>", "confidence below which a value is flagged 'review' (default 0.6)")
+    .option(
+      "--min-probability <p>",
+      "gate on the chosen value's probability instead of confidence (recommended; e.g. 0.7)",
+    )
     .option(
       "--fail-on <list>",
       `exit 2 when any field is: ${EXTRACT_FAIL_CONDITIONS.join(", ")}, or none (default none)`,

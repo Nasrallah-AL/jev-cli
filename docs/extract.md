@@ -27,11 +27,12 @@ Invoices, emails, forms, logs: anything where you need specific values and canno
 | `-w, --want <field>` | A field, repeatable; comma-separate builtins | required |
 | `-c, --context <text>` | What the document is, e.g. `"supplier invoice"` | |
 | `--min-confidence <p>` | Below this confidence the value is `review` | `0.6` |
+| `--min-probability <p>` | Gate on the chosen candidate's probability instead of confidence. Recommended; `0.7` is a reasonable start. Not combinable with `--min-confidence`. | off |
 | `--fail-on <list>` | Exit 2 when any field is `review` or `missing` | `none` |
 
 ## Output
 
-Per field: `value` (verbatim), `normalized`, `confidence`, `action` (`auto`, `review`, `none`), `candidates` (how many spans matched).
+Per field: `value` (verbatim), `normalized`, `probability` (of the chosen candidate), `confidence`, `action` (`auto`, `review`, `none`), `candidates` (how many spans matched). Top level: `min_confidence`, and `min_probability` (`null` unless the probability is the gate). A field with many candidates has a low `confidence` even when one is clearly right, which is why `--min-probability` is the better gate here.
 
 | Builtin | Normalized form |
 | --- | --- |
@@ -49,11 +50,11 @@ jev extract @invoice.txt --want amount,date --want invoice=/INV-\d+/ --context "
 ```
 
 ```text
-Field    Value          Normalized                        Conf  Action  Cands
--------  -------------  --------------------------------  ----  ------  -----
-amount   $1,250.00      {"value":1250,"currency":"USD"}   0.97  auto    3
-date     Sept 30, 2026  2026-09-30                        0.94  auto    2
-invoice  INV-2231                                         1.00  auto    1
+Field    Value          Normalized                        Conf  Action  Cands  Prob
+-------  -------------  --------------------------------  ----  ------  -----  ----
+amount   $1,250.00      {"value":1250,"currency":"USD"}   0.97  auto    3      0.98
+date     Sept 30, 2026  2026-09-30                        0.94  auto    2      0.97
+invoice  INV-2231                                         1.00  auto    1      1.00
 ```
 
 Patterns: [pre-parsed value extraction](https://docs.typesafe.ai/cookbooks/pre_parsed_value_extraction_cookbook), [date extraction](https://docs.typesafe.ai/cookbooks/date_extraction_cookbook).

@@ -13,7 +13,7 @@ import {
 } from "../core/route.js";
 import { CliError, EXIT } from "../errors.js";
 import { parseJson, readInput, readStdin } from "../input.js";
-import { parseFailOn, parseProbability } from "../lib.js";
+import { parseChoiceGate, parseFailOn } from "../lib.js";
 import { emit, formatProbability, paint, type View } from "../output.js";
 
 export interface RouteFlags {
@@ -21,6 +21,7 @@ export interface RouteFlags {
   handlersJson?: string;
   instructions?: string;
   minConfidence?: string;
+  minProbability?: string;
   stateJson?: boolean;
   failOn?: string;
 }
@@ -38,13 +39,9 @@ function resolve(flags: RouteFlags, ctx: CommandContext) {
     if (err instanceof CliError) throw err;
     throw new CliError((err as Error).message);
   }
-  const minConfidence = parseProbability(
-    "--min-confidence",
-    flags.minConfidence,
-    ctx.config.route.minConfidence,
-  );
+  const gate = parseChoiceGate(flags, ctx.config.route);
   const failOn = parseFailOn(flags.failOn, ROUTE_FAIL_CONDITIONS, []);
-  return { handlers, minConfidence, failOn };
+  return { handlers, gate, failOn };
 }
 
 export function resolveRequest(positional: string | undefined, flags: RouteFlags): unknown {
@@ -60,7 +57,7 @@ export async function routeAction(
   flags: RouteFlags,
   ctx: CommandContext,
 ): Promise<number> {
-  const { handlers, minConfidence, failOn } = resolve(flags, ctx);
+  const { handlers, gate, failOn } = resolve(flags, ctx);
   const request = resolveRequest(positional, flags);
   if (ctx.dryRun) {
     const { state, questions } = buildRouteRequest({ request, handlers, instructions: flags.instructions });
@@ -71,7 +68,7 @@ export async function routeAction(
     request,
     handlers,
     instructions: flags.instructions,
-    minConfidence,
+    ...gate,
   });
   emit(ctx.output, output, () => renderRoute(output, ctx));
   return routeFailed(output, failOn) ? EXIT.JUDGMENT : EXIT.OK;
@@ -85,14 +82,15 @@ export function renderRoute(out: RouteOutput, ctx: CommandContext): View {
     .join(", ");
   const head = [
     out.handler === null
-      ? `${paint(c, ["bold", "yellow"], "no handler")}  conf ${formatProbability(out.confidence)}`
-      : `${paint(c, ["bold", "green"], out.handler)}  conf ${formatProbability(out.confidence)}  ${out.action === "review" ? paint(c, "yellow", "review") : paint(c, "dim", "auto")}`,
+      ? `${paint(c, ["bold", "yellow"], "no handler")}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}`
+      : `${paint(c, ["bold", "green"], out.handler)}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}  ${out.action === "review" ? paint(c, "yellow", "review") : paint(c, "dim", "auto")}`,
     paint(c, "dim", `[${dist}]`),
   ];
   const kv: Array<[string, string]> = [
     ["handler", out.handler ?? ""],
     ["confidence", formatProbability(out.confidence)],
     ["action", out.action],
+    ["probability", formatProbability(out.probability)],
   ];
   for (const [name, a] of Object.entries(out.args)) {
     const extra =
@@ -107,7 +105,7 @@ export function renderRoute(out: RouteOutput, ctx: CommandContext): View {
 
 /** Batch: each row is a request routed with the shared handlers. */
 export function prepareRouteBatch(flags: RouteFlags, ctx: CommandContext): BatchItemRunner {
-  const { handlers, minConfidence, failOn } = resolve(flags, ctx);
+  const { handlers, gate, failOn } = resolve(flags, ctx);
   return async (row) => {
     const request =
       row.state !== undefined && typeof row.state !== "string"
@@ -119,7 +117,7 @@ export function prepareRouteBatch(flags: RouteFlags, ctx: CommandContext): Batch
       request,
       handlers,
       instructions: flags.instructions,
-      minConfidence,
+      ...gate,
     });
     return { output, failed: routeFailed(output, failOn) };
   };
@@ -137,6 +135,10 @@ export function registerRoute(
     .option("--handlers-json <ref>", "handlers with arguments as JSON (see below)")
     .option("-i, --instructions <text>", "the routing question to ask instead of the default")
     .option("--min-confidence <p>", "confidence below which the route is flagged 'review' (default 0.6)")
+    .option(
+      "--min-probability <p>",
+      "gate on the chosen handler's probability instead of confidence (recommended; e.g. 0.7)",
+    )
     .option("--state-json", "parse the request as JSON")
     .option(
       "--fail-on <list>",

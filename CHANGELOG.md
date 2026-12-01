@@ -7,6 +7,12 @@ breaking changes to flags or JSON output; they are called out below.
 
 ## [Unreleased]
 
+### Added
+
+- `classify`, `route` and `extract`: `--min-probability <p>` (config `classify.minProbability`, `route.minProbability`, `extract.minProbability`) gates `auto` / `review` on the probability of the chosen option instead of on `confidence`, following TypeSafe's confidence guidance of 2026-11-04. `confidence` measures how concentrated an answer is, so the same value stands for a different top probability with two options than with ten. Opt-in: without the flag or config key, the confidence gate and every result are unchanged. Passing both `--min-confidence` and `--min-probability` is an error (exit 1); an explicit `--min-confidence` overrides a configured `minProbability`.
+- JSON output: `classify` (single and taxonomy) and `route` gain `probability` (the chosen label's or handler's; for a taxonomy, the product of the step probabilities, with `probability` on each step too). `classify`, `route` and `extract` gain `min_probability` (`null` when the gate is `confidence`). `extract` fields already carried `probability`.
+- Text output shows `p <probability>` next to `conf`. In CSV/TSV, the new `probability` row (classify, route) and `Prob` column (extract) come after the existing ones, so positional readers keep working.
+
 ### Fixed
 
 - `-P openrouter`: `jev-latest` now maps to `typesafe/jev-1.14`. It was still `typesafe/jev-1.13`, so OpenRouter runs answered with an older model than TypeSafe direct after TypeSafe moved `jev-latest` to 1.14 on 2026-10-24.

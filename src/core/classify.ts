@@ -4,7 +4,7 @@
 // hierarchical_classification.
 
 import { choice, noul } from "@typesafe-ai/sdk";
-import { sanitizeId } from "../lib.js";
+import { type ChoiceGate, choiceAction, sanitizeId } from "../lib.js";
 import type { AskFn, Usage } from "../provider.js";
 
 export interface LabelDef {
@@ -71,6 +71,14 @@ function criteriaFor(byKey: Map<string, LabelDef>, other: boolean): Record<strin
   return criteria;
 }
 
+/** Probability the API gave the option it chose, or null. */
+// biome-ignore lint/suspicious/noExplicitAny: answer payloads are the SDK's loosely typed union
+function chosenProbability(a: any): number | null {
+  const key: unknown = a?.choice;
+  const p: unknown = typeof key === "string" ? a?.probabilities?.[key] : undefined;
+  return typeof p === "number" ? p : null;
+}
+
 // ── single ──────────────────────────────────────────────────────────────────
 
 export interface ClassifyInput {
@@ -79,8 +87,9 @@ export interface ClassifyInput {
   instructions?: string;
   /** Add an `other` escape option. */
   other: boolean;
-  /** Confidence at or above which the label is `auto`; below it, `review`. */
+  /** `minProbability` (when set) or `minConfidence` at or above which the label is `auto`. */
   minConfidence: number;
+  minProbability?: number;
 }
 
 export interface ClassifyOutput {
@@ -90,9 +99,13 @@ export interface ClassifyOutput {
   provider: string;
   label: string | null;
   confidence: number | null;
+  /** Probability of the chosen label. */
+  probability: number | null;
   action: "auto" | "review";
   probabilities: Record<string, number>;
   min_confidence: number;
+  /** Set when the gate is on `probability`; null when it is on `confidence`. */
+  min_probability: number | null;
   usage: Usage;
 }
 
@@ -116,6 +129,7 @@ export async function runClassify(ask: AskFn, input: ClassifyInput): Promise<Cla
   const key: string | undefined = a?.choice;
   const label = key === undefined ? null : key === OTHER_LABEL ? OTHER_LABEL : (byKey.get(key)?.label ?? key);
   const confidence: number | null = typeof a?.confidence === "number" ? a.confidence : null;
+  const probability = chosenProbability(a);
   const probabilities: Record<string, number> = {};
   for (const [k, p] of Object.entries((a?.probabilities ?? {}) as Record<string, number>)) {
     probabilities[k === OTHER_LABEL ? OTHER_LABEL : (byKey.get(k)?.label ?? k)] = p;
@@ -127,9 +141,11 @@ export async function runClassify(ask: AskFn, input: ClassifyInput): Promise<Cla
     provider,
     label,
     confidence,
-    action: confidence !== null && confidence >= input.minConfidence ? "auto" : "review",
+    probability,
+    action: choiceAction(probability, confidence, input),
     probabilities,
     min_confidence: input.minConfidence,
+    min_probability: input.minProbability ?? null,
     usage,
   };
 }
@@ -191,17 +207,18 @@ export async function runClassifyMulti(ask: AskFn, input: ClassifyMultiInput): P
 
 // ── taxonomy ────────────────────────────────────────────────────────────────
 
-export interface ClassifyTaxonomyInput {
+export interface ClassifyTaxonomyInput extends ChoiceGate {
   text: unknown;
   taxonomy: Taxonomy;
   instructions?: string;
   other: boolean;
-  minConfidence: number;
 }
 
 export interface TaxonomyStep {
   label: string;
   confidence: number | null;
+  /** Probability of this step's label, given the path above it. */
+  probability: number | null;
   probabilities: Record<string, number>;
 }
 
@@ -214,9 +231,12 @@ export interface ClassifyTaxonomyOutput {
   steps: TaxonomyStep[];
   /** Lowest confidence along the path. */
   confidence: number | null;
+  /** Probability of the whole path: the product of the step probabilities. */
+  probability: number | null;
   action: "auto" | "review";
   stopped_at_other: boolean;
   min_confidence: number;
+  min_probability: number | null;
   usage: Usage;
 }
 
@@ -255,7 +275,12 @@ export async function runClassifyTaxonomy(
     if (single) {
       // Nothing to decide at this level.
       path.push(labels[0]!.label);
-      steps.push({ label: labels[0]!.label, confidence: 1, probabilities: { [labels[0]!.label]: 1 } });
+      steps.push({
+        label: labels[0]!.label,
+        confidence: 1,
+        probability: 1,
+        probabilities: { [labels[0]!.label]: 1 },
+      });
       level = level[labels[0]!.label] ?? null;
       continue;
     }
@@ -279,20 +304,26 @@ export async function runClassifyTaxonomy(
       probabilities[k === OTHER_LABEL ? OTHER_LABEL : (byKey.get(k)?.label ?? k)] = p;
     }
     const confidence: number | null = typeof a?.confidence === "number" ? a.confidence : null;
+    const probability = chosenProbability(a);
     if (key === undefined) break;
     if (key === OTHER_LABEL) {
       stoppedAtOther = true;
-      steps.push({ label: OTHER_LABEL, confidence, probabilities });
+      steps.push({ label: OTHER_LABEL, confidence, probability, probabilities });
       break;
     }
     const label = byKey.get(key)?.label ?? key;
     path.push(label);
-    steps.push({ label, confidence, probabilities });
+    steps.push({ label, confidence, probability, probabilities });
     level = level[label] ?? null;
   }
 
   const confidences = steps.map((s) => s.confidence).filter((c): c is number => c !== null);
   const confidence = confidences.length ? Math.min(...confidences) : null;
+  // Each step's probability is conditional on the path above it, so the path's is their product.
+  const probability =
+    steps.length && steps.every((s) => s.probability !== null)
+      ? Number(steps.reduce((acc, s) => acc * s.probability!, 1).toFixed(4))
+      : null;
   return {
     command: "classify",
     mode: "taxonomy",
@@ -301,9 +332,11 @@ export async function runClassifyTaxonomy(
     path,
     steps,
     confidence,
-    action: confidence !== null && confidence >= input.minConfidence && !stoppedAtOther ? "auto" : "review",
+    probability,
+    action: stoppedAtOther ? "review" : choiceAction(probability, confidence, input),
     stopped_at_other: stoppedAtOther,
     min_confidence: input.minConfidence,
+    min_probability: input.minProbability ?? null,
     usage,
   };
 }

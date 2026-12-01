@@ -37,6 +37,8 @@ Settings resolve in this order, later wins: built-in defaults, config file, envi
 }
 ```
 
+`classify`, `extract` and `route` also accept `minProbability` (no default). When set, it replaces the `minConfidence` gate with one on the chosen option's probability, which is the recommended basis; `0.7` is a reasonable start. An explicit `--min-confidence` flag still overrides it for one run.
+
 ## Environment variables
 
 | Variable | Purpose |

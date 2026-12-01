@@ -110,11 +110,12 @@ describe("output: cli formats", () => {
 
   test("--format csv and tsv; single-answer commands emit field,value rows", async () => {
     const csv = await h.run(["extract", "mail a@b.co", "--want", "email", "--format", "csv"]);
-    expect(csv.stdout.split("\n")[0]).toBe("Field,Value,Normalized,Conf,Action,Cands");
-    expect(csv.stdout).toContain("email,a@b.co,,0.88,auto,1");
+    // New columns and rows go last, so positional readers of the earlier ones keep working.
+    expect(csv.stdout.split("\n")[0]).toBe("Field,Value,Normalized,Conf,Action,Cands,Prob");
+    expect(csv.stdout).toContain("email,a@b.co,,0.88,auto,1,0.90");
     const tsv = await h.run(["classify", "x", "-l", "a,b", "--format", "tsv"]);
     expect(tsv.stdout).toBe(
-      "field\tvalue\nlabel\ta\nconfidence\t0.88\naction\tauto\nprobabilities\ta 0.90, b 0.10\n",
+      "field\tvalue\nlabel\ta\nconfidence\t0.88\naction\tauto\nprobabilities\ta 0.90, b 0.10\nprobability\t0.90\n",
     );
   });
 

@@ -20,7 +20,7 @@ import {
 import { CliError, EXIT } from "../errors.js";
 import { dryRunAssets, type LoadedImage, loadImage } from "../image.js";
 import { parseJson, readInput, readStdin } from "../input.js";
-import { parseFailOn, parseProbability } from "../lib.js";
+import { type ChoiceGate, parseChoiceGate, parseFailOn, parseProbability } from "../lib.js";
 import { emit, formatProbability, paint, type View } from "../output.js";
 
 export interface ClassifyFlags {
@@ -31,6 +31,7 @@ export interface ClassifyFlags {
   other?: boolean;
   instructions?: string;
   minConfidence?: string;
+  minProbability?: string;
   threshold?: string;
   stateJson?: boolean;
   image?: string;
@@ -41,7 +42,7 @@ interface Resolved {
   mode: "single" | "multi" | "taxonomy";
   labels: LabelDef[];
   taxonomy?: Taxonomy;
-  minConfidence: number;
+  gate: ChoiceGate;
   threshold: number;
   failOn: ReturnType<typeof parseFailOn<(typeof CLASSIFY_FAIL_CONDITIONS)[number]>>;
 }
@@ -50,17 +51,13 @@ export function resolveClassifyFlags(flags: ClassifyFlags, ctx: CommandContext):
   const sources = [flags.labels, flags.labelsJson, flags.taxonomy].filter(Boolean).length;
   if (sources !== 1) throw new CliError("Provide exactly one of --labels, --labels-json, or --taxonomy.");
   if (flags.taxonomy && flags.multi) throw new CliError("--multi cannot be combined with --taxonomy.");
-  const minConfidence = parseProbability(
-    "--min-confidence",
-    flags.minConfidence,
-    ctx.config.classify.minConfidence,
-  );
+  const gate = parseChoiceGate(flags, ctx.config.classify);
   const threshold = parseProbability("--threshold", flags.threshold, ctx.config.classify.threshold);
   const failOn = parseFailOn(flags.failOn, CLASSIFY_FAIL_CONDITIONS, []);
   try {
     if (flags.taxonomy) {
       const taxonomy = parseTaxonomy(parseJson(readInput(flags.taxonomy, "taxonomy"), "taxonomy"));
-      return { mode: "taxonomy", labels: [], taxonomy, minConfidence, threshold, failOn };
+      return { mode: "taxonomy", labels: [], taxonomy, gate, threshold, failOn };
     }
     const labels = flags.labels
       ? parseLabelList(flags.labels)
@@ -70,7 +67,7 @@ export function resolveClassifyFlags(flags: ClassifyFlags, ctx: CommandContext):
         flags.multi ? "Provide at least one label." : "Provide at least two labels (or use --multi).",
       );
     }
-    return { mode: flags.multi ? "multi" : "single", labels, minConfidence, threshold, failOn };
+    return { mode: flags.multi ? "multi" : "single", labels, gate, threshold, failOn };
   } catch (err) {
     if (err instanceof CliError) throw err;
     throw new CliError((err as Error).message);
@@ -109,7 +106,7 @@ async function classifyOne(
       taxonomy: r.taxonomy!,
       instructions: flags.instructions,
       other: Boolean(flags.other),
-      minConfidence: r.minConfidence,
+      ...r.gate,
     });
   }
   if (r.mode === "multi") {
@@ -125,7 +122,7 @@ async function classifyOne(
     labels: r.labels,
     instructions: flags.instructions,
     other: Boolean(flags.other),
-    minConfidence: r.minConfidence,
+    ...r.gate,
   });
 }
 
@@ -188,7 +185,7 @@ export function renderClassify(out: AnyClassifyOutput, ctx: CommandContext): Vie
     const action = out.action === "review" ? paint(c, "yellow", "review") : paint(c, "dim", "auto");
     return {
       head: [
-        `${paint(c, ["bold", "green"], out.label ?? "?")}  conf ${formatProbability(out.confidence)}  ${action}`,
+        `${paint(c, ["bold", "green"], out.label ?? "?")}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}  ${action}`,
         paint(c, "dim", `[${dist(out.probabilities)}]`),
       ],
       kv: [
@@ -196,6 +193,7 @@ export function renderClassify(out: AnyClassifyOutput, ctx: CommandContext): Vie
         ["confidence", formatProbability(out.confidence)],
         ["action", out.action],
         ["probabilities", dist(out.probabilities)],
+        ["probability", formatProbability(out.probability)],
       ],
       usage,
     };
@@ -216,15 +214,20 @@ export function renderClassify(out: AnyClassifyOutput, ctx: CommandContext): Vie
   const action = out.action === "review" ? paint(c, "yellow", "review") : paint(c, "dim", "auto");
   return {
     head: [
-      `${paint(c, ["bold", "green"], path)}${out.stopped_at_other ? paint(c, "yellow", "  → other") : ""}  conf ${formatProbability(out.confidence)}  ${action}`,
+      `${paint(c, ["bold", "green"], path)}${out.stopped_at_other ? paint(c, "yellow", "  → other") : ""}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}  ${action}`,
       ...out.steps.map((s) =>
-        paint(c, "dim", `  ${s.label} ${formatProbability(s.confidence)}  [${dist(s.probabilities)}]`),
+        paint(
+          c,
+          "dim",
+          `  ${s.label} p ${formatProbability(s.probability)}  conf ${formatProbability(s.confidence)}  [${dist(s.probabilities)}]`,
+        ),
       ),
     ],
     kv: [
       ["path", out.path.join(" > ")],
       ["confidence", formatProbability(out.confidence)],
       ["action", out.action],
+      ["probability", formatProbability(out.probability)],
     ],
     usage,
   };
@@ -273,6 +276,10 @@ export function registerClassify(
     .option("--other", "add an 'other' escape option (single and taxonomy modes)")
     .option("-i, --instructions <text>", "the question to ask instead of the default")
     .option("--min-confidence <p>", "confidence below which the result is flagged 'review' (default 0.6)")
+    .option(
+      "--min-probability <p>",
+      "gate on the chosen label's probability instead of confidence (recommended; e.g. 0.7)",
+    )
     .option("--threshold <p>", "--multi: probability at or above which a label applies (default 0.5)")
     .option("--state-json", "parse the text as JSON")
     .option("--image <path>", "classify a PNG/JPEG (sent as `image`; text, if any, goes with it)")
@@ -285,6 +292,7 @@ export function registerClassify(
       `
 Examples:
   jev classify @ticket.txt --labels billing,technical,sales --other
+  jev classify @ticket.txt --labels billing,technical,sales --min-probability 0.7 --fail-on review
   jev classify "Login fails after update" -l "bug:defect in existing feature,feature:new capability,question" --fail-on review
   jev classify @post.md --multi --labels security,performance,docs --threshold 0.6
   jev classify @item.txt --taxonomy @catalog.json --other

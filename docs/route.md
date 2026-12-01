@@ -19,6 +19,7 @@ Turn free text into a typed call: a chat message into a bot command, a support r
 | `--handlers-json <ref>` | Handlers with arguments, see below | |
 | `-i, --instructions <text>` | Replace the default routing question | |
 | `--min-confidence <p>` | Below this confidence the route is `review` | `0.6` |
+| `--min-probability <p>` | Gate on the chosen handler's probability instead of confidence. Recommended; `0.7` is a reasonable start. Not combinable with `--min-confidence`. | off |
 | `--state-json` | Parse the request as JSON | |
 | `--fail-on <list>` | Exit 2 on `review` or `unrouted` (no handler fits) | `none` |
 
@@ -35,7 +36,9 @@ Each value is a description string, `null`, or `{"description", "args"}`. Each a
 
 ## Output
 
-`handler` (or `null`), `confidence`, `action` (`auto`, `review`, `none`), `probabilities` over handlers, and `args` with a typed `value` per argument (`null` when the request does not say).
+`handler` (or `null`), `probability` (of the chosen handler, or of `none`), `confidence`, `action` (`auto`, `review`, `none`), `probabilities` over handlers, `args` with a typed `value` per argument (`null` when the request does not say), `min_confidence`, and `min_probability` (`null` unless the probability is the gate).
+
+Different handlers can carry different risks. To gate each one separately, read `probability` from `--json` and apply your own threshold per handler, as in [routing by probability](https://docs.typesafe.ai/patterns/probability-routing).
 
 ## Example
 
@@ -44,7 +47,7 @@ jev route "cancel order 4411 and refund the whole thing, today please" --handler
 ```
 
 ```text
-refund  conf 0.87  auto
+refund  p 0.90  conf 0.87  auto
 [refund 0.90, cancel 0.08, support 0.01, none 0.01]
   scope = full  conf 0.93
   urgent = yes  p 0.88

@@ -82,6 +82,24 @@ describe("extract: core", () => {
     expect(extractFailed(out, ["review"])).toBe(true);
   });
 
+  test("--min-probability gates each field on the chosen candidate's probability", async () => {
+    // Five candidates plus none with 0.6 on top: confidence (0.6 - 1/6) / (5/6) = 0.52.
+    const text = "a@x.co b@x.co c@x.co d@x.co e@x.co";
+    const email = {
+      type: "choice",
+      choice: "c2",
+      confidence: 0.52,
+      probabilities: { c0: 0.1, c1: 0.1, c2: 0.6, c3: 0.1, c4: 0.05, none: 0.05 },
+    };
+    const input = { text, fields: [parseFieldSpec("email")], minConfidence: 0.6 };
+    const byConfidence = await runExtract(fakeAsk({ email }).ask, input);
+    expect(byConfidence.fields.email).toMatchObject({ value: "c@x.co", probability: 0.6, action: "review" });
+    expect(byConfidence.min_probability).toBeNull();
+    const byProbability = await runExtract(fakeAsk({ email }).ask, { ...input, minProbability: 0.6 });
+    expect(byProbability.fields.email!.action).toBe("auto");
+    expect(byProbability.min_probability).toBe(0.6);
+  });
+
   test("no candidates for any field skips the API entirely", async () => {
     const { ask, calls } = fakeAsk({});
     const out = await runExtract(ask, {
