@@ -108,7 +108,7 @@ export function registerConfig(
   config
     .command("set")
     .description(
-      "Set a value, e.g. `jev config set model jev-1.13.0` or `jev config set screen.blockAt 0.6`.",
+      "Set a value, e.g. `jev config set model jev-1.14.0` or `jev config set screen.blockAt 0.6`.",
     )
     .argument(
       "<key>",

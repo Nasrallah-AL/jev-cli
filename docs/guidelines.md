@@ -6,7 +6,7 @@
 
 **Put domain rules in descriptions.** For `classify`, `route`, and `ask --choice`, the option descriptions are where your rules go, not the label names. Always include an escape option (`--other`, `none`) unless every input is known to fit.
 
-**Treat thresholds as starting points.** The defaults (`0.8` auto-accept, `0.75` block, `0.25` review, `0.7`/`0.35` exists, `0.6` min confidence) come from TypeSafe's published cookbooks. Run `jev` over a sample of your own data with `--json`, look at the distributions, and set thresholds that match the cost of a wrong answer. Then pin a model version with `-m jev-1.13.0` so an alias update does not silently shift results.
+**Treat thresholds as starting points.** The defaults (`0.8` auto-accept, `0.75` block, `0.25` review, `0.7`/`0.35` exists, `0.6` min confidence) come from TypeSafe's published cookbooks. Run `jev` over a sample of your own data with `--json`, look at the distributions, and set thresholds that match the cost of a wrong answer. Then pin a model version with `-m jev-1.14.0` (what `jev-latest` points at today) so an alias update does not silently shift results.
 
 **Read confidence correctly.** For `choice` and `score` answers, confidence measures how concentrated the distribution is. Low confidence means the options were close, not that the model is wrong; look at `probabilities` before deciding. `noul` answers carry no separate confidence; a value near `0.5` means "as likely yes as no".
 

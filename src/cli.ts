@@ -118,7 +118,7 @@ export function createProgram(): Command {
     .option("-q, --quiet", "omit the usage/model footer in text output")
     .option("--no-color", "disable colored output")
     .optionsGroup("Model and transport:")
-    .option("-m, --model <name>", "Jev model, e.g. jev-latest or jev-1.13.0")
+    .option("-m, --model <name>", "Jev model, e.g. jev-latest or jev-1.14.0")
     .option("-P, --provider <name>", "auto, typesafe, openrouter, or cloudflare")
     .option("--timeout <ms>", "per-request timeout in milliseconds")
     .option(
