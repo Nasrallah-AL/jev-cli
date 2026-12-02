@@ -7,6 +7,10 @@ breaking changes to flags or JSON output; they are called out below.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
+Run on your own machine with `-P local`, gate an agent's tool calls with `jev gate`, and get sturdier answers when no option fits, the input was cut, or the option order sways the pick. Pre-1.0 changes to `--dry-run` request shapes and to single-option `route`/`extract` are under Changed.
+
 ### Added
 
 - `classify`, `route` and `extract`: `--min-probability <p>` (config `classify.minProbability`, `route.minProbability`, `extract.minProbability`) gates `auto` / `review` on the probability of the chosen option instead of on `confidence`, following TypeSafe's confidence guidance of 2026-11-04. `confidence` measures how concentrated an answer is, so the same value stands for a different top probability with two options than with ten. Opt-in: without the flag or config key, the confidence gate and every result are unchanged. Passing both `--min-confidence` and `--min-probability` is an error (exit 1); an explicit `--min-confidence` overrides a configured `minProbability`.
@@ -145,7 +149,8 @@ Initial release, published to npm as `jevctl`. The installed command is `jev`.
 - Programmatic exports for embedding the same judgments in Node scripts.
 - Test suite: unit tests, provider transport tests with mocked fetch, CLI tests against a local fake TypeSafe API, and optional live e2e tests.
 
-[Unreleased]: https://github.com/Nasrallah-AL/jev-cli/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Nasrallah-AL/jev-cli/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Nasrallah-AL/jev-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Nasrallah-AL/jev-cli/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/Nasrallah-AL/jev-cli/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Nasrallah-AL/jev-cli/compare/v0.2.1...v0.2.2
