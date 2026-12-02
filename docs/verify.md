@@ -31,6 +31,7 @@ Fact-check a PR description against its diff, a report against its sources, or a
 | `results[].probabilities` | `supports`, `contradicts`, `says_nothing` |
 | `results[].supporting_evidence` | The evidence id the claim rests on, when more than one source was given |
 | `summary` | Counts of each verdict and of `review` |
+| `truncated` | The server cut the input to fit its context (a local model such as Laya can). Every result is then `review`; the verdicts are still reported. Always `false` on TypeSafe, which rejects input that is too long. |
 
 ## Example
 

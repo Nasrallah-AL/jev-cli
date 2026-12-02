@@ -1,10 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 import {
+  compressionFor,
   createAsk,
   OPENROUTER_LATEST,
   providerModel,
   resolveProvider,
+  truncationReport,
   validateAnswers,
+  withJevConfidence,
 } from "../src/provider.js";
 
 const questions = { q: { type: "noul", instructions: "x" } };
@@ -26,6 +29,12 @@ describe("resolveProvider", () => {
     expect(() => resolveProvider({ TYPESAFE_API_KEY: "  ", OPENROUTER_API_KEY: "sk-x" })).toThrow(
       /No credentials/,
     );
+  });
+
+  test("local needs no credentials and is never picked by auto", () => {
+    expect(resolveProvider({}, "local")).toBe("local");
+    expect(resolveProvider({ TYPESAFE_API_KEY: "ts" }, "local")).toBe("local");
+    expect(() => resolveProvider({ JEV_LOCAL_URL: "http://127.0.0.1:8000" })).toThrow(/No credentials/);
   });
 
   test("explicit provider without credentials is an error", () => {
@@ -69,21 +78,24 @@ describe("validateAnswers", () => {
 describe("providerModel", () => {
   test("maps aliases per provider", () => {
     expect(providerModel("typesafe", "jev-latest")).toBe("jev-latest");
-    expect(providerModel("openrouter", "jev-1.12")).toBe("typesafe/jev-1.12");
+    expect(providerModel("openrouter", "jev-1.12")).toBe("jev-1.12");
     expect(providerModel("openrouter", "typesafe/jev-1.12")).toBe("typesafe/jev-1.12");
+    expect(providerModel("openrouter", "~typesafe/jev-latest")).toBe("~typesafe/jev-latest");
     expect(providerModel("cloudflare", "jev-latest")).toBe("typesafe/jev");
     expect(providerModel("cloudflare", "jev-1.13")).toBe("typesafe/jev-1.13");
+    expect(providerModel("local", "jev-latest")).toBe("jev-latest");
+    expect(providerModel("local", "english")).toBe("english");
   });
 
-  test("openrouter: jev-latest is the release TypeSafe's jev-latest points at", () => {
-    expect(OPENROUTER_LATEST).toBe("jev-1.14");
-    expect(providerModel("openrouter", "jev-latest")).toBe("typesafe/jev-1.14");
+  test("openrouter: jev-latest is sent as-is, so OpenRouter's moving alias picks the release", () => {
+    expect(OPENROUTER_LATEST).toBe("jev-latest");
+    expect(providerModel("openrouter", "jev-latest")).toBe("jev-latest");
   });
 
-  test("openrouter: a pinned TypeSafe id maps to OpenRouter's minor-version slug", () => {
-    expect(providerModel("openrouter", "jev-1.14.0")).toBe("typesafe/jev-1.14");
-    expect(providerModel("openrouter", "jev-1.13.0")).toBe("typesafe/jev-1.13");
-    expect(providerModel("openrouter", "jev-1.14.2")).toBe("typesafe/jev-1.14.2");
+  test("openrouter: a pinned TypeSafe id maps to OpenRouter's minor-version id", () => {
+    expect(providerModel("openrouter", "jev-1.14.0")).toBe("jev-1.14");
+    expect(providerModel("openrouter", "jev-1.13.0")).toBe("jev-1.13");
+    expect(providerModel("openrouter", "jev-1.14.2")).toBe("jev-1.14.2");
   });
 
   test("openrouter: jev-preview is refused instead of sent as a slug that does not exist", () => {
@@ -137,11 +149,11 @@ describe("createAsk", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  test("openrouter: posts to the decisions endpoint with the mapped slug", async () => {
+  test("openrouter: posts {model, state, questions} to the System One endpoint", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      expect(url).toBe("https://openrouter.ai/api/alpha/decisions");
+      expect(url).toBe("https://openrouter.ai/api/v1/systemone");
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-or-abc");
-      expect(JSON.parse(String(init?.body)).model).toBe("typesafe/jev-1.14");
+      expect(JSON.parse(String(init?.body))).toEqual({ model: "jev-latest", state: "s", questions });
       return jsonResponse({ answers: { q: { type: "noul", noul: 0.9 } } });
     });
     const notices: string[] = [];
@@ -169,7 +181,31 @@ describe("createAsk", () => {
       env: { OPENROUTER_API_KEY: "sk-or-abc" },
       fetch: fetchMock as unknown as typeof fetch,
     });
-    await expect(ask("s", questions)).rejects.toThrow(/OpenRouter decisions API 429: rate limited/);
+    await expect(ask("s", questions)).rejects.toThrow(/OpenRouter System One API 429: rate limited/);
+  });
+
+  test("openrouter: reports the model OpenRouter says answered, and its usage", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body)).model).toBe("jev-1.14");
+      return jsonResponse({
+        model: "typesafe/jev-1.14",
+        answers: { q: { type: "noul", noul: 0.2 } },
+        usage: { input_tokens: 12, output_tokens: 1 },
+      });
+    });
+    const ask = createAsk({
+      provider: "openrouter",
+      model: "jev-1.14.0",
+      timeoutMs: 5000,
+      env: { OPENROUTER_API_KEY: "sk-or-abc" },
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    expect(await ask("s", questions)).toEqual({
+      answers: { q: { type: "noul", noul: 0.2 } },
+      usage: { input_tokens: 12, output_tokens: 1 },
+      provider: "openrouter",
+      model: "typesafe/jev-1.14",
+    });
   });
 
   test("cloudflare: unwraps the v4 envelope and surfaces failures", async () => {
@@ -214,6 +250,126 @@ describe("createAsk", () => {
       fetch: bad as unknown as typeof fetch,
     });
     await expect(failing("s", questions)).rejects.toThrow(/Cloudflare AI run 200: .*nope/);
+  });
+
+  test("local: posts uncompressed to JEV_LOCAL_URL/v1/systemone and reports provider local", async () => {
+    const big = "x".repeat(5000); // over the SDK's 1 KiB compression floor
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("http://127.0.0.1:8011/v1/systemone");
+      const h = new Headers(init?.headers);
+      expect(h.get("content-encoding")).toBeNull();
+      expect(h.get("authorization")).toBe("Bearer local");
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model: "jev-latest", state: big });
+      return jsonResponse({
+        model: "laya-rl-agent",
+        answers: { q: { type: "noul", noul: 0.3 } },
+        usage: { input_tokens: 9, output_tokens: 0 },
+      });
+    });
+    const ask = createAsk({
+      provider: "local",
+      model: "jev-latest",
+      timeoutMs: 5000,
+      env: { JEV_LOCAL_URL: "http://127.0.0.1:8011/" },
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    expect(await ask(big, questions)).toMatchObject({ provider: "local", model: "laya-rl-agent" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("local: defaults to laya-serve's address and sends JEV_LOCAL_API_KEY when set", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("http://127.0.0.1:8000/v1/systemone");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer s3cret");
+      return jsonResponse({ answers: { q: yes } });
+    });
+    const ask = createAsk({
+      provider: "local",
+      model: "jev-latest",
+      timeoutMs: 5000,
+      env: { JEV_LOCAL_API_KEY: "s3cret" },
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    await ask("s", questions);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("local: images and long context stay TypeSafe-only", async () => {
+    const ask = createAsk({
+      provider: "local",
+      model: "jev-latest",
+      timeoutMs: 5000,
+      env: {},
+      longContext: true,
+      fetch: vi.fn() as unknown as typeof fetch,
+    });
+    await expect(ask("s", questions)).rejects.toThrow(/--long-context needs the typesafe provider/);
+  });
+
+  test("local: a server that is not running is named in the error", async () => {
+    const refused = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    const ask = createAsk({
+      provider: "local",
+      model: "jev-latest",
+      timeoutMs: 5000,
+      env: { JEV_LOCAL_URL: "http://127.0.0.1:8999" },
+      fetch: refused as unknown as typeof fetch,
+    });
+    await expect(ask("s", questions)).rejects.toThrow(
+      /Cannot reach the local server at http:\/\/127\.0\.0\.1:8999 .*laya-serve.*JEV_LOCAL_URL/,
+    );
+  });
+
+  test("compression: zstd only for TypeSafe's own API", () => {
+    expect(compressionFor(undefined)).toBeUndefined();
+    expect(compressionFor("https://api.typesafe.ai")).toBeUndefined();
+    expect(compressionFor("http://127.0.0.1:8000")).toBe(false);
+    expect(compressionFor("https://proxy.example.com/jev")).toBe(false);
+    expect(compressionFor("not a url")).toBe(false);
+  });
+
+  test("a server that truncates the input gets one warning per run", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        model: "laya-rl-agent",
+        answers: { q: yes },
+        usage: { input_tokens: 512, output_tokens: 0, truncated: true, state_tokens_dropped: 67 },
+      }),
+    );
+    const notices: string[] = [];
+    const ask = createAsk({
+      provider: "local",
+      model: "jev-latest",
+      timeoutMs: 5000,
+      env: {},
+      fetch: fetchMock as unknown as typeof fetch,
+      notify: (m) => notices.push(m),
+    });
+    await ask("s", questions);
+    await ask("s", questions);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/laya-rl-agent truncated the input \(67 tokens dropped\)/);
+    expect(truncationReport({ input_tokens: 1, output_tokens: 0 })).toBeNull();
+    expect(truncationReport({ truncated: true })).toBe(0);
+  });
+
+  test("x_jev_confidence, when a server sends it, is reported as confidence", () => {
+    const answers = withJevConfidence({
+      c: {
+        type: "choice",
+        choice: "a",
+        probabilities: { a: 0.76, b: 0.24 },
+        confidence: 0.2,
+        x_jev_confidence: 0.52,
+      },
+      n: { type: "noul", noul: 0.4 },
+      plain: { type: "choice", choice: "a", confidence: 0.9 },
+    });
+    expect(answers.c.confidence).toBe(0.52);
+    expect(answers.n).toEqual({ type: "noul", noul: 0.4 });
+    expect(answers.plain.confidence).toBe(0.9);
   });
 
   test("the hop notice is silent for typesafe and for a deliberate --provider", async () => {

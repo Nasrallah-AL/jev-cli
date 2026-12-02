@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { CliError } from "./errors.js";
 
-export const PROVIDERS = ["auto", "typesafe", "openrouter", "cloudflare"] as const;
+export const PROVIDERS = ["auto", "typesafe", "openrouter", "cloudflare", "local"] as const;
 export type ProviderName = (typeof PROVIDERS)[number];
 
 const prob = z.number().min(0).max(1);
@@ -33,6 +33,7 @@ export const partialConfigSchema = z.object({
   rerank: z.object({ topK: z.number().int().min(1).max(250).optional(), min: prob.optional() }).optional(),
   route: z.object({ minConfidence: prob.optional(), minProbability: prob.optional() }).optional(),
   locate: z.object({ presentAt: prob.optional(), minConfidence: prob.optional() }).optional(),
+  gate: z.object({ minProbability: prob.optional() }).optional(),
   compact: z
     .object({
       keepThreshold: prob.optional(),
@@ -77,6 +78,7 @@ export const configSchema = z.object({
     .prefault({}),
   route: z.object({ minConfidence: prob.default(0.6), minProbability: prob.optional() }).prefault({}),
   locate: z.object({ presentAt: prob.default(0.5), minConfidence: prob.default(0.5) }).prefault({}),
+  gate: z.object({ minProbability: prob.default(0.7) }).prefault({}),
   compact: z
     .object({
       keepThreshold: prob.default(0.5),

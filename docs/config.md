@@ -32,6 +32,7 @@ Settings resolve in this order, later wins: built-in defaults, config file, envi
   "rerank":   { "topK": 10, "min": 0.5 },
   "route":    { "minConfidence": 0.6 },
   "locate":   { "presentAt": 0.5, "minConfidence": 0.5 },
+  "gate":     { "minProbability": 0.7 },
   "compact":  { "keepThreshold": 0.5, "preserveRecent": 6, "maxStateTokens": 25000, "maxRequestTokens": 30000, "truncateHead": 300, "minReduction": 0.25, "concurrency": 4 },
   "batch":    { "concurrency": 4 }
 }
@@ -44,10 +45,12 @@ Settings resolve in this order, later wins: built-in defaults, config file, envi
 | Variable | Purpose |
 | --- | --- |
 | `TYPESAFE_API_KEY` | TypeSafe key. Optional when stored with `jev auth login`; takes precedence when set. |
-| `TYPESAFE_BASE_URL` | Alternate TypeSafe endpoint, for proxies or testing |
+| `TYPESAFE_BASE_URL` | Alternate TypeSafe endpoint, for proxies or testing. Requests to any host other than `api.typesafe.ai` are sent uncompressed. |
+| `JEV_LOCAL_URL` | Base URL of a Jev-compatible server for `-P local` (default `http://127.0.0.1:8000`, laya-serve's). See [Local models](#local-models). |
+| `JEV_LOCAL_API_KEY` | Bearer key for `-P local`, only if your server requires one (laya-serve's `LAYA_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter key (`sk-or-...`), used when no TypeSafe key is present |
 | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Workers AI, used when no other key is present. `JEV_CLOUDFLARE_API_TOKEN` takes precedence over `CLOUDFLARE_API_TOKEN`. |
-| `JEV_PROVIDER` | Force `typesafe`, `openrouter`, or `cloudflare` |
+| `JEV_PROVIDER` | Force `typesafe`, `openrouter`, `cloudflare`, or `local` |
 | `JEV_MODEL` | Default model |
 | `JEV_TIMEOUT_MS` | Default per-request timeout |
 | `JEV_LONG_CONTEXT=1` | Send every request with long context on (same as `--long-context`) |
@@ -64,13 +67,34 @@ Settings resolve in this order, later wins: built-in defaults, config file, envi
 | Provider | Notes |
 | --- | --- |
 | TypeSafe (direct) | Recommended. Lowest latency, `jev-latest` and `jev-preview` aliases, pinned versions, automatic retries with backoff, zstd-compressed requests. The only provider for images, `locate`, and `--long-context`. |
-| OpenRouter | Alpha endpoint. Minor-version slugs only: `jev-latest` maps to `typesafe/jev-1.14` (the release TypeSafe's `jev-latest` points at), and a pinned `jev-1.14.0` is sent as `typesafe/jev-1.14`. `jev-preview` is refused, since OpenRouter has no preview build. Adds a hop. |
+| OpenRouter | System One endpoint (`https://openrouter.ai/api/v1/systemone`). `jev-latest` is sent as-is and OpenRouter resolves it to its newest Jev release; a pinned `jev-1.14.0` is sent as `jev-1.14`. The answer's `model` is the id OpenRouter reports. `jev-preview` is refused, since OpenRouter has no preview build. Adds a hop. |
 | Cloudflare Workers AI | Single `typesafe/jev` alias, no version pinning. Adds a hop. |
+| Local (`-P local`) | A Jev-compatible server you run, such as [Laya](https://huggingface.co/convaiinnovations/laya). No key, no third party, nothing leaves your machine. Only chosen explicitly, never by `auto`. See [Local models](#local-models). |
 
 With the default `auto` and no TypeSafe key, an `OPENROUTER_API_KEY` or Cloudflare pair already in your
 environment is enough to route your text through that provider. When that happens jev prints one line on
 stderr naming the host it passes through. Choosing the provider yourself, with `-P` or the config file,
 silences it.
+
+## Local models
+
+Open-weight "System One" models such as Laya serve the same `POST /v1/systemone` contract as Jev, so every command works against them with `-P local`:
+
+```bash
+pip install "laya[serve]"
+LAYA_HOST=127.0.0.1 laya-serve          # listens on 127.0.0.1:8000; downloads weights on first use
+jev classify "I was charged twice" -l billing,tech,sales -P local --min-probability 0.7
+```
+
+Point `JEV_LOCAL_URL` at the server if it is not on `127.0.0.1:8000`, and set `JEV_PROVIDER=local` (or `jev config set provider local`) to make it the default. The model id is sent as given; laya-serve picks its own checkpoint for ids it does not know, such as `jev-latest`, and the footer shows the model that answered.
+
+What differs from Jev, checked against laya-serve 0.5.10:
+
+- **Short context.** Laya's English checkpoint reads about 512 tokens and cuts the rest. jev prints a warning when a server reports that it truncated the input, and `screen` and `verify` report `truncated: true` and turn a `pass` / `auto` into `review`: whatever was cut, such as an injection at the end of a page, was never judged.
+- **Fewer options.** About 100 per Choice question (laya-serve's `LAYA_TOURNAMENT_GROUP` raises it to 255), so very large `find` / `rerank` lists need splitting.
+- **Confidence.** Laya's own `confidence` is a different measure; jev reports the Jev-formula value laya-serve sends alongside it (`x_jev_confidence`), so thresholds mean the same. Gating on `--min-probability` avoids the question altogether.
+- **Accuracy.** Lower than Jev out of the box on most independent tests, and best after fine-tuning on your own labels. Check the thresholds on your data before relying on them.
+- **Not supported locally:** images, Box questions (`locate`), and `--long-context`. `jev models -P local` lists a server's models only if it serves `GET /v1/models`; laya-serve does not, and the footer of every answer names the model instead.
 
 ## Global flags
 
@@ -90,4 +114,4 @@ Work before or after the subcommand.
 
 ## Models
 
-`jev models` lists the models your account can use, with release dates. TypeSafe provider only. Pin a version with `-m jev-1.14.0` once you have tuned thresholds, so an alias update does not shift results. `jev-latest` is the newest stable release; `jev-preview` moves ahead of it when a preview build exists. Box questions (`locate`, `ask --box`) need Jev 1.14 or later; images work on 1.13 and 1.14.
+`jev models` lists the models your account can use, with release dates. TypeSafe provider, or `-P local` for a server that serves `GET /v1/models`. Pin a version with `-m jev-1.14.0` once you have tuned thresholds, so an alias update does not shift results. `jev-latest` is the newest stable release; `jev-preview` moves ahead of it when a preview build exists. Box questions (`locate`, `ask --box`) need Jev 1.14 or later; images work on 1.13 and 1.14.

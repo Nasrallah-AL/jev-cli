@@ -2,8 +2,8 @@
 // code, Jev selects the intended one, code normalizes the verbatim value.
 // Pattern: pre_parsed_value_extraction_cookbook, date_extraction_cookbook.
 
-import { choice } from "@typesafe-ai/sdk";
-import { type ChoiceGate, choiceAction } from "../lib.js";
+import { choice, noul } from "@typesafe-ai/sdk";
+import { type ChoiceGate, choiceAction, fitId, fittedChoice } from "../lib.js";
 import type { AskFn, Usage } from "../provider.js";
 
 export interface FieldSpec {
@@ -172,17 +172,31 @@ export function buildExtractRequest(input: Pick<ExtractInput, "text" | "fields" 
     if (names.has(f.name)) throw new Error(`Duplicate field "${f.name}".`);
     names.add(f.name);
   }
+  for (const f of input.fields) {
+    if (names.has(fitId(f.name)))
+      throw new Error(`Field "${fitId(f.name)}" clashes with field "${f.name}"; rename it.`);
+  }
   const candidates: Record<string, string[]> = {};
   const questions: Record<string, unknown> = {};
   for (const f of input.fields) {
     const found = findCandidates(input.text, f);
     candidates[f.name] = found;
     if (found.length === 0) continue;
-    const criteria: Record<string, string | null> = Object.fromEntries(found.map((v, i) => [`c${i}`, v]));
-    criteria[NONE_KEY] = `None of the candidates is ${f.description}`;
-    questions[f.name] = choice(
-      `Which candidate in \`candidates.${f.name}\` is ${f.description}${input.context ? ` in this ${input.context}` : ""}? Candidate keys map to the exact text found in the document.`,
-      criteria,
+    const where = input.context ? ` in this ${input.context}` : "";
+    // With one candidate there is nothing to choose, only whether it is the field.
+    if (found.length > 1) {
+      const criteria: Record<string, string | null> = Object.fromEntries(found.map((v, i) => [`c${i}`, v]));
+      questions[f.name] = choice(
+        `Which candidate in \`candidates.${f.name}\` is ${f.description}${where}? Candidate keys map to the exact text found in the document.`,
+        criteria,
+      );
+    }
+    // TypeSafe advises against a "none" option inside the Choice: a separate Noul
+    // asks whether any candidate is the field, and the Choice only says which one.
+    questions[fitId(f.name)] = noul(
+      found.length > 1
+        ? `Is any candidate in \`candidates.${f.name}\` ${f.description}${where}?`
+        : `Is the candidate in \`candidates.${f.name}\` ${f.description}${where}?`,
     );
   }
   const state = { document: input.text, context: input.context ?? null, candidates };
@@ -218,11 +232,12 @@ export async function runExtract(ask: AskFn, input: ExtractInput): Promise<Extra
       };
       continue;
     }
-    const a = answers[f.name];
-    const key: string | undefined = a?.choice;
-    const confidence: number | null = typeof a?.confidence === "number" ? a.confidence : null;
-    const probability: number | null =
-      key && typeof a?.probabilities?.[key] === "number" ? a.probabilities[key] : null;
+    const { key, confidence, probability } = fittedChoice(
+      answers[f.name],
+      answers[fitId(f.name)],
+      NONE_KEY,
+      found.length === 1 ? "c0" : undefined,
+    );
     if (!key || key === NONE_KEY) {
       fields[f.name] = {
         value: null,

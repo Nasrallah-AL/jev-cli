@@ -21,6 +21,8 @@ jev config            # confirms the key is found and shows the effective settin
 
 Needs Node.js 22+ and a key from [console.typesafe.ai/settings/keys](https://console.typesafe.ai/settings/keys). No install: `npx jevctl <command>`.
 
+Want to run an open-weight model on your own machine instead? `-P local` works with Jev-compatible servers such as Laya, with no key and nothing leaving your machine: see [Local models](docs/config.md#local-models).
+
 ## First run
 
 ```bash
@@ -50,6 +52,7 @@ Each command has its own page with options, output fields, and examples.
 | `jev rerank` | How relevant is each result to the query, on its own? | [docs/rerank.md](docs/rerank.md) |
 | `jev match` | Do these two records describe the same thing? | [docs/match.md](docs/match.md) |
 | `jev route` | Which handler takes this request, with which arguments? | [docs/route.md](docs/route.md) |
+| `jev gate` | Should this agent tool call run, go to a person, or be refused? Also a Claude Code hook. | [docs/gate.md](docs/gate.md) |
 | `jev ask` | Any yes/no, pick-one, rated, or where-is-it question you write yourself, about text or images | [docs/ask.md](docs/ask.md) |
 | `jev locate` | Where is this in the image? Is it there at all? | [docs/locate.md](docs/locate.md) |
 | `jev compact` | Which old tool calls in this agent transcript still matter? | [docs/compact.md](docs/compact.md) |

@@ -68,6 +68,34 @@ describe("verify: core", () => {
   });
 });
 
+describe("verify: core / truncated input", () => {
+  test("every verdict on a cut input is review; the verdicts themselves stand", async () => {
+    const { ask } = fakeAsk({ relation_claim0: pick("supports", 0.99) });
+    const cut: typeof ask = async (s, q) => ({ ...(await ask(s, q)), truncated: true });
+    const out = await runVerify(cut, { claims: ["x"], evidence: [{ text: "e" }], autoAccept: 0.8 });
+    expect(out.truncated).toBe(true);
+    expect(out.results[0]).toMatchObject({ verdict: "verified", action: "review" });
+    expect(out.summary.needs_review).toBe(1);
+    expect(verifyFailed(out, ["review"])).toBe(true);
+    const whole = await runVerify(ask, { claims: ["x"], evidence: [{ text: "e" }], autoAccept: 0.8 });
+    expect(whole).toMatchObject({ truncated: false, results: [{ action: "auto" }] });
+  });
+});
+
+describe("verify: cli / truncated input", () => {
+  const h = cliHarness({
+    relation_claim0: pick("supports", 0.99),
+    __usage: { truncated: true, state_tokens_dropped: 40 },
+  });
+
+  test("text output says why every verdict is review", async () => {
+    const r = await h.run(["verify", "claim", "-e", "evidence", "--fail-on", "review"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("1 verified · 0 contradicted · 0 unsupported · 1 need review");
+    expect(r.stdout).toContain("The server cut the input to fit its context, so every verdict is review.");
+  });
+});
+
 describe("verify: cli", () => {
   const h = cliHarness({
     relation_claim0: {

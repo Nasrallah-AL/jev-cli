@@ -12,6 +12,7 @@ import { registerCompact } from "./commands/compact.js";
 import { registerConfig } from "./commands/config.js";
 import { registerExtract } from "./commands/extract.js";
 import { registerFind } from "./commands/find.js";
+import { registerGate } from "./commands/gate.js";
 import { registerLocate } from "./commands/locate.js";
 import { registerMatch } from "./commands/match.js";
 import { registerModels } from "./commands/models.js";
@@ -47,11 +48,15 @@ const COMMANDS: Record<string, { group: string; summary: string }> = {
     group: "Judgments",
     summary: "Pick a handler for a request and fill its arguments from closed sets",
   },
+  gate: {
+    group: "Judgments",
+    summary: "Decide if an agent's tool call should run, go to a person, or be refused",
+  },
   ask: {
     group: "Judgments",
     summary: "Ask raw yes/no, choice, score, or box questions about text or images",
   },
-  find: { group: "Ranking", summary: "Rank up to 250 candidates against a plain-language query" },
+  find: { group: "Ranking", summary: "Rank up to 10,000 candidates against a plain-language query" },
   rerank: { group: "Ranking", summary: "Score each candidate's relevance independently and sort" },
   locate: {
     group: "Images",
@@ -91,8 +96,9 @@ ${title("Exit codes:")}
 
 ${title("Credentials")} (first found wins unless --provider is set; environment first, then the jev auth login store):
   ${arg("TYPESAFE_API_KEY")}                                https://console.typesafe.ai/settings/keys
-  ${arg("OPENROUTER_API_KEY")} (sk-or-...)                  OpenRouter Decisions API
-  ${arg("CLOUDFLARE_API_TOKEN")} + ${arg("CLOUDFLARE_ACCOUNT_ID")}    Cloudflare Workers AI`;
+  ${arg("OPENROUTER_API_KEY")} (sk-or-...)                  OpenRouter System One API
+  ${arg("CLOUDFLARE_API_TOKEN")} + ${arg("CLOUDFLARE_ACCOUNT_ID")}    Cloudflare Workers AI
+  ${arg("-P local")} + ${arg("JEV_LOCAL_URL")}                       a Jev-compatible server you run, e.g. Laya (no key)`;
 
 export function createProgram(): Command {
   const program = new Command();
@@ -119,7 +125,7 @@ export function createProgram(): Command {
     .option("--no-color", "disable colored output")
     .optionsGroup("Model and transport:")
     .option("-m, --model <name>", "Jev model, e.g. jev-latest or jev-1.14.0")
-    .option("-P, --provider <name>", "auto, typesafe, openrouter, or cloudflare")
+    .option("-P, --provider <name>", "auto, typesafe, openrouter, cloudflare, or local")
     .option("--timeout <ms>", "per-request timeout in milliseconds")
     .option(
       "--long-context",
@@ -143,6 +149,7 @@ export function createProgram(): Command {
   registerExtract(program, run);
   registerMatch(program, run);
   registerRoute(program, run);
+  registerGate(program, run);
   registerAsk(program, run);
   registerFind(program, run);
   registerRerank(program, run);

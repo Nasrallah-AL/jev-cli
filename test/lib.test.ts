@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 import {
   choiceAction,
+  chunkByBudget,
   ensureUniqueIds,
   existsVerdict,
+  fittedChoice,
   limitConcurrency,
   MAX_CANDIDATES,
   parseChoiceGate,
@@ -109,6 +111,17 @@ describe("flag parsers", () => {
   });
 });
 
+describe("chunkByBudget", () => {
+  test("splits by count and by characters, keeping order; one oversized item still gets a group", () => {
+    const items = (lens: number[]) => lens.map((n, i) => ({ id: String(i), text: "x".repeat(n) }));
+    const ids = (groups: Array<Array<{ id: string }>>) => groups.map((g) => g.map((i) => i.id).join(""));
+    expect(ids(chunkByBudget(items([1, 1, 1, 1, 1]), 2))).toEqual(["01", "23", "4"]);
+    expect(ids(chunkByBudget(items([40, 40, 40]), 10, 100))).toEqual(["01", "2"]);
+    expect(ids(chunkByBudget(items([500, 10]), 10, 100))).toEqual(["0", "1"]);
+    expect(chunkByBudget([], 5)).toEqual([]);
+  });
+});
+
 describe("choice gate", () => {
   test("choiceAction gates on confidence by default and on probability once minProbability is set", () => {
     // Two options at 0.75 / 0.25: confidence 0.5. Ten options with 0.55 on top: also 0.5.
@@ -118,6 +131,44 @@ describe("choice gate", () => {
     expect(choiceAction(0.7, 0.4, { minConfidence: 0.6, minProbability: 0.7 })).toBe("auto");
     expect(choiceAction(null, 0.99, { minConfidence: 0.6, minProbability: 0.7 })).toBe("review");
     expect(choiceAction(0.99, null, { minConfidence: 0.6 })).toBe("review");
+  });
+
+  test("fittedChoice: the fit question decides none, the Choice decides which", () => {
+    const pick = { choice: "a", confidence: 0.6, probabilities: { a: 0.8, b: 0.2 } };
+    // Fits (0.9): a at 0.9 × 0.8; confidence the lower of 0.6 and |2 × 0.9 − 1| = 0.8.
+    expect(fittedChoice(pick, { noul: 0.9 }, "none")).toEqual({
+      key: "a",
+      probability: 0.72,
+      confidence: 0.6,
+      probabilities: { a: 0.72, b: 0.18, none: 0.1 },
+    });
+    // Does not fit (0.3): none at 0.7, confidence |2 × 0.3 − 1| = 0.4, whatever the Choice said.
+    expect(fittedChoice(pick, { noul: 0.3 }, "none")).toMatchObject({
+      key: "none",
+      probability: 0.7,
+      confidence: 0.4,
+    });
+    // 0.5 is a fit, with no confidence in it.
+    expect(fittedChoice(pick, { noul: 0.5 }, "none")).toMatchObject({
+      key: "a",
+      probability: 0.4,
+      confidence: 0,
+    });
+    // No fit answer: the Choice alone, as before.
+    expect(fittedChoice(pick, undefined, "none")).toEqual({
+      key: "a",
+      probability: 0.8,
+      confidence: 0.6,
+      probabilities: { a: 0.8, b: 0.2 },
+    });
+    // One option: no Choice was asked; the fit is its probability. No fit answer means no answer.
+    expect(fittedChoice(undefined, { noul: 0.85 }, "none", "only")).toEqual({
+      key: "only",
+      probability: 0.85,
+      confidence: 0.7,
+      probabilities: { only: 0.85, none: 0.15 },
+    });
+    expect(fittedChoice(undefined, undefined, "none", "only").key).toBeUndefined();
   });
 
   test("parseChoiceGate: flags over config, the two flags are alternatives", () => {

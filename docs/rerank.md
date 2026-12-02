@@ -23,7 +23,7 @@ In front of any search: take the top 30 from BM25 or a vector index, keep what J
 
 ## Output
 
-`ranked[]` with `id`, `relevance`, `kept`, `text`; `kept[]` ids. Up to 250 candidates per call.
+`ranked[]` with `id`, `relevance`, `kept`, `text`; `kept[]` ids. Up to 10,000 candidates: each candidate's question is independent, so over 250 they are split into requests of up to 250 (and about 60,000 characters), at most 4 at a time, with nothing else changed.
 
 ## Example
 

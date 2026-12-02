@@ -29,6 +29,7 @@ export interface ClassifyFlags {
   taxonomy?: string;
   multi?: boolean;
   other?: boolean;
+  checkOrder?: boolean;
   instructions?: string;
   minConfidence?: string;
   minProbability?: string;
@@ -51,6 +52,9 @@ export function resolveClassifyFlags(flags: ClassifyFlags, ctx: CommandContext):
   const sources = [flags.labels, flags.labelsJson, flags.taxonomy].filter(Boolean).length;
   if (sources !== 1) throw new CliError("Provide exactly one of --labels, --labels-json, or --taxonomy.");
   if (flags.taxonomy && flags.multi) throw new CliError("--multi cannot be combined with --taxonomy.");
+  if (flags.checkOrder && (flags.multi || flags.taxonomy)) {
+    throw new CliError("--check-order works in single mode only (not with --multi or --taxonomy).");
+  }
   const gate = parseChoiceGate(flags, ctx.config.classify);
   const threshold = parseProbability("--threshold", flags.threshold, ctx.config.classify.threshold);
   const failOn = parseFailOn(flags.failOn, CLASSIFY_FAIL_CONDITIONS, []);
@@ -122,6 +126,7 @@ async function classifyOne(
     labels: r.labels,
     instructions: flags.instructions,
     other: Boolean(flags.other),
+    checkOrder: Boolean(flags.checkOrder),
     ...r.gate,
   });
 }
@@ -183,10 +188,22 @@ export function renderClassify(out: AnyClassifyOutput, ctx: CommandContext): Vie
   const usage = { usage: out.usage, model: out.model, provider: out.provider };
   if (out.mode === "single") {
     const action = out.action === "review" ? paint(c, "yellow", "review") : paint(c, "dim", "auto");
+    const oc = out.order_check;
     return {
       head: [
         `${paint(c, ["bold", "green"], out.label ?? "?")}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}  ${action}`,
         paint(c, "dim", `[${dist(out.probabilities)}]`),
+        ...(oc
+          ? [
+              oc.agreed
+                ? paint(c, "dim", "order check: same label with the labels reversed")
+                : paint(
+                    c,
+                    "yellow",
+                    `order check: reversed labels chose ${oc.label ?? "?"} (p ${formatProbability(oc.probability)})`,
+                  ),
+            ]
+          : []),
       ],
       kv: [
         ["label", out.label ?? ""],
@@ -194,6 +211,7 @@ export function renderClassify(out: AnyClassifyOutput, ctx: CommandContext): Vie
         ["action", out.action],
         ["probabilities", dist(out.probabilities)],
         ["probability", formatProbability(out.probability)],
+        ...(oc ? ([["order_agreed", oc.agreed ? "yes" : "no"]] as Array<[string, string]>) : []),
       ],
       usage,
     };
@@ -273,7 +291,11 @@ export function registerClassify(
       'hierarchy as JSON, e.g. {"hardware": {"laptop": null, "phone": null}, "software": ["os","app"]}',
     )
     .option("--multi", "one yes/no probability per label instead of picking one")
-    .option("--other", "add an 'other' escape option (single and taxonomy modes)")
+    .option("--other", "allow 'other' when no label fits, asked as a separate yes/no (single and taxonomy)")
+    .option(
+      "--check-order",
+      "ask again with the labels reversed; a different answer is 'review' (2 requests)",
+    )
     .option("-i, --instructions <text>", "the question to ask instead of the default")
     .option("--min-confidence <p>", "confidence below which the result is flagged 'review' (default 0.6)")
     .option(
@@ -294,6 +316,7 @@ Examples:
   jev classify @ticket.txt --labels billing,technical,sales --other
   jev classify @ticket.txt --labels billing,technical,sales --min-probability 0.7 --fail-on review
   jev classify "Login fails after update" -l "bug:defect in existing feature,feature:new capability,question" --fail-on review
+  jev classify @ticket.txt --labels billing,technical,sales --check-order --min-probability 0.7
   jev classify @post.md --multi --labels security,performance,docs --threshold 0.6
   jev classify @item.txt --taxonomy @catalog.json --other
   jev classify --image receipt.jpg --labels "receipt,invoice,menu,other photo"`,

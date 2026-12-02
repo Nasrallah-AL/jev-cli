@@ -47,7 +47,7 @@ frustration: 1.60  conf 0.71  [0 0.10, 1 0.20, 2 0.70]
 
 ## Tips
 
-- One narrow judgment per question. Include an escape option (`other`, `none`) when nothing may fit.
+- One narrow judgment per question. When nothing may fit, ask "does any option fit?" as a separate `--noul` next to the `--choice` rather than adding a "none" option, which TypeSafe found works poorly.
 - Describe options when the labels alone are ambiguous; put domain rules in the descriptions.
 - A `noul` near 0.5 means "as likely yes as no", not medium intensity.
 

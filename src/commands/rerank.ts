@@ -9,7 +9,7 @@ import {
   runRerank,
 } from "../core/rerank.js";
 import { CliError, EXIT } from "../errors.js";
-import { parseFailOn, parseProbability } from "../lib.js";
+import { MAX_CANDIDATES, parseFailOn, parseProbability } from "../lib.js";
 import { clip, emit, formatProbability, paint, type View } from "../output.js";
 import { collectCandidates, type FindFlags } from "./find.js";
 
@@ -31,6 +31,11 @@ function resolve(flags: RerankFlags, ctx: CommandContext) {
 export async function rerankAction(query: string, flags: RerankFlags, ctx: CommandContext): Promise<number> {
   const { candidates, topK, min, failOn } = resolve(flags, ctx);
   if (ctx.dryRun) {
+    if (candidates.length > MAX_CANDIDATES) {
+      throw new CliError(
+        `--dry-run shows a single request; over ${MAX_CANDIDATES} candidates rerank splits them.`,
+      );
+    }
     const { state, questions } = buildRerankRequest({ query, candidates, criteria: flags.criteria });
     emit({ ...ctx.output, format: "json" }, { model: ctx.config.model, state, questions }, () => ({}));
     return EXIT.OK;

@@ -12,7 +12,7 @@ import {
 } from "../core/find.js";
 import { CliError, EXIT } from "../errors.js";
 import { parseItems, readFile, readInput } from "../input.js";
-import { MAX_CANDIDATES, parseFailOn, parseProbability } from "../lib.js";
+import { MAX_CANDIDATES, MAX_WIDE_CANDIDATES, parseFailOn, parseProbability } from "../lib.js";
 import { clip, emit, formatProbability, paint, type View } from "../output.js";
 
 export interface FindFlags {
@@ -50,8 +50,10 @@ export function collectCandidates(flags: FindFlags): CandidateInput[] {
   if (items.length === 0) {
     throw new CliError("Provide candidates with --candidates <ref>, --files <paths...>, or --lines <ref>.");
   }
-  if (items.length > MAX_CANDIDATES) {
-    throw new CliError(`Too many candidates (${items.length}); the limit is ${MAX_CANDIDATES} per call.`);
+  if (items.length > MAX_WIDE_CANDIDATES) {
+    throw new CliError(
+      `Too many candidates (${items.length}); the limit is ${MAX_WIDE_CANDIDATES} per call.`,
+    );
   }
   return items;
 }
@@ -66,6 +68,11 @@ export async function findAction(query: string, flags: FindFlags, ctx: CommandCo
   const failOn = parseFailOn(flags.failOn, FIND_FAIL_CONDITIONS, []);
 
   if (ctx.dryRun) {
+    if (candidates.length > MAX_CANDIDATES) {
+      throw new CliError(
+        `--dry-run shows a single request; over ${MAX_CANDIDATES} candidates find asks in two stages. Try it with fewer.`,
+      );
+    }
     const { state, questions } = buildFindRequest({ query, candidates });
     emit({ ...ctx.output, format: "json" }, { model: ctx.config.model, state, questions }, () => ({}));
     return EXIT.OK;
@@ -104,7 +111,7 @@ export function registerFind(
   program
     .command("find")
     .description(
-      `Rank candidates against a plain-language query. No embeddings; up to ${MAX_CANDIDATES} candidates per call.`,
+      `Rank candidates against a plain-language query. No embeddings; over ${MAX_CANDIDATES} candidates it shortlists first.`,
     )
     .argument("<query>", "what you are looking for")
     .option(

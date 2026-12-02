@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { extractFailed, findCandidates, parseFieldSpec, runExtract } from "../../src/core/extract.js";
 import { cliHarness } from "../helpers/cli.js";
-import { fakeAsk, pick } from "../helpers/fake-ask.js";
+import { fakeAsk, pick, yes } from "../helpers/fake-ask.js";
 
 describe("extract: core", () => {
   test("parseFieldSpec: builtin, custom regex, aliased builtin, errors", () => {
@@ -52,52 +52,102 @@ describe("extract: core", () => {
 
   test("runExtract selects, normalizes, and reports none / no-candidates", async () => {
     const text = "From billing@acme.com and ops@acme.com. Amount $20.";
-    const { ask, calls } = fakeAsk({ sender: pick("c1", 0.9), amount: pick("none", 0.8) });
+    const { ask, calls } = fakeAsk({
+      sender: pick("c1", 0.9),
+      fits__sender: yes(0.95),
+      fits__amount: yes(0.1),
+    });
     const out = await runExtract(ask, {
       text,
       fields: [parseFieldSpec("sender=email:the sender"), parseFieldSpec("amount"), parseFieldSpec("date")],
       minConfidence: 0.6,
     });
-    expect(Object.keys(calls[0]!.questions)).toEqual(["sender", "amount"]); // date had no candidates
+    // One candidate (amount) needs no Choice, only the fit question; date had no candidates.
+    expect(Object.keys(calls[0]!.questions)).toEqual(["sender", "fits__sender", "fits__amount"]);
     expect(out.fields.sender).toMatchObject({
       value: "ops@acme.com",
       normalized: "ops@acme.com",
+      probability: 0.855,
+      confidence: 0.9,
       action: "auto",
       candidates: 2,
     });
-    expect(out.fields.amount).toMatchObject({ value: null, action: "none", candidates: 1 });
+    expect(out.fields.amount).toMatchObject({ value: null, probability: 0.9, action: "none", candidates: 1 });
     expect(out.fields.date).toMatchObject({ value: null, action: "none", candidates: 0 });
     expect(extractFailed(out, ["missing"])).toBe(true);
     expect(extractFailed(out, ["review"])).toBe(false);
   });
 
   test("low confidence flags review", async () => {
-    const { ask } = fakeAsk({ email: pick("c0", 0.3) });
+    // A lone candidate's confidence is the fit question's: |2 × 0.6 − 1| = 0.2.
+    const { ask } = fakeAsk({ fits__email: yes(0.6) });
     const out = await runExtract(ask, {
       text: "a@b.co",
       fields: [parseFieldSpec("email")],
       minConfidence: 0.6,
     });
-    expect(out.fields.email!.action).toBe("review");
+    expect(out.fields.email).toMatchObject({
+      value: "a@b.co",
+      probability: 0.6,
+      confidence: 0.2,
+      action: "review",
+    });
     expect(extractFailed(out, ["review"])).toBe(true);
   });
 
   test("--min-probability gates each field on the chosen candidate's probability", async () => {
-    // Five candidates plus none with 0.6 on top: confidence (0.6 - 1/6) / (5/6) = 0.52.
+    // Five candidates with 0.625 on top: confidence (0.625 - 1/5) / (4/5) = 0.53. The fit (0.96)
+    // takes the chosen candidate's probability to 0.6.
     const text = "a@x.co b@x.co c@x.co d@x.co e@x.co";
     const email = {
       type: "choice",
       choice: "c2",
-      confidence: 0.52,
-      probabilities: { c0: 0.1, c1: 0.1, c2: 0.6, c3: 0.1, c4: 0.05, none: 0.05 },
+      confidence: 0.53,
+      probabilities: { c0: 0.1, c1: 0.1, c2: 0.625, c3: 0.1, c4: 0.075 },
     };
+    const answers = { email, fits__email: yes(0.96) };
     const input = { text, fields: [parseFieldSpec("email")], minConfidence: 0.6 };
-    const byConfidence = await runExtract(fakeAsk({ email }).ask, input);
+    const byConfidence = await runExtract(fakeAsk(answers).ask, input);
     expect(byConfidence.fields.email).toMatchObject({ value: "c@x.co", probability: 0.6, action: "review" });
     expect(byConfidence.min_probability).toBeNull();
-    const byProbability = await runExtract(fakeAsk({ email }).ask, { ...input, minProbability: 0.6 });
+    const byProbability = await runExtract(fakeAsk(answers).ask, { ...input, minProbability: 0.6 });
     expect(byProbability.fields.email!.action).toBe("auto");
     expect(byProbability.min_probability).toBe(0.6);
+  });
+
+  test("whether any candidate is the field is a separate yes/no question, not a none option", async () => {
+    const text = "a@x.co b@x.co";
+    const { ask, calls } = fakeAsk({ email: pick("c1", 0.9), fits__email: yes(0.3) });
+    const out = await runExtract(ask, { text, fields: [parseFieldSpec("email")], minConfidence: 0.6 });
+    const q = calls[0]!.questions as Record<string, { type: string; criteria?: Record<string, unknown> }>;
+    expect(Object.keys(q.email!.criteria!)).toEqual(["c0", "c1"]);
+    expect(q.fits__email!.type).toBe("noul");
+    expect(out.fields.email).toMatchObject({
+      value: null,
+      probability: 0.7,
+      confidence: 0.4,
+      action: "none",
+    });
+    expect(out.fields.email!.reason).toMatch(/no candidate/);
+  });
+
+  test("a lone candidate with no fit answer is no answer, not auto", async () => {
+    const out = await runExtract(fakeAsk({}).ask, {
+      text: "a@b.co",
+      fields: [parseFieldSpec("email")],
+      minConfidence: 0.6,
+    });
+    expect(out.fields.email).toMatchObject({ value: null, action: "none", reason: "no answer" });
+  });
+
+  test("a field named like another field's fit question is rejected", async () => {
+    await expect(
+      runExtract(fakeAsk({}).ask, {
+        text: "a@b.co",
+        fields: [parseFieldSpec("email"), parseFieldSpec("fits__email=email")],
+        minConfidence: 0.6,
+      }),
+    ).rejects.toThrow(/clashes/);
   });
 
   test("no candidates for any field skips the API entirely", async () => {
@@ -162,7 +212,7 @@ describe("extract: cli", () => {
     const r = await h.run(["extract", "mail a@b.co", "--want", "email,phone", "--dry-run"]);
     const body = JSON.parse(r.stdout);
     expect(body.state.candidates).toEqual({ email: ["a@b.co"], phone: [] });
-    expect(Object.keys(body.questions)).toEqual(["email"]);
+    expect(Object.keys(body.questions)).toEqual(["fits__email"]);
   });
 
   test("usage errors", async () => {

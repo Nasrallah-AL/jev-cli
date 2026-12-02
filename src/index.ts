@@ -9,6 +9,7 @@ export * from "./core/classify.js";
 export * from "./core/compact.js";
 export * from "./core/extract.js";
 export * from "./core/find.js";
+export * from "./core/gate.js";
 export * from "./core/locate.js";
 export * from "./core/match.js";
 export * from "./core/rerank.js";

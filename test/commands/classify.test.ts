@@ -57,8 +57,9 @@ describe("classify: core / single", () => {
         type: "choice",
         choice: "needs_triage",
         confidence: 0.4,
-        probabilities: { needs_triage: 0.5, bug: 0.3, other: 0.2 },
+        probabilities: { needs_triage: 0.6, bug: 0.4 },
       },
+      fits__label: yes(0.8),
     });
     const out = await runClassify(ask, {
       text: "t",
@@ -69,14 +70,22 @@ describe("classify: core / single", () => {
       other: true,
       minConfidence: 0.6,
     });
+    // --other is a separate yes/no question, not an option in the Choice (TypeSafe's advice).
     expect(Object.keys((calls[0]!.questions.label as { criteria: object }).criteria)).toEqual([
       "needs_triage",
       "bug",
-      "other",
     ]);
+    expect(calls[0]!.questions.fits__label).toMatchObject({ type: "noul" });
+    expect((calls[0]!.questions.fits__label as { instructions: string }).instructions).toBe(
+      'Does at least one of these labels fit the content? Labels: "needs triage", "bug" (defect).',
+    );
     expect(out.label).toBe("needs triage");
     expect(out.action).toBe("review");
-    expect(out.probabilities).toEqual({ "needs triage": 0.5, bug: 0.3, other: 0.2 });
+    // One distribution: each label is fit × its Choice probability, other is 1 − fit.
+    expect(out.probabilities).toEqual({ "needs triage": 0.48, bug: 0.32, other: 0.2 });
+    expect(out.probability).toBe(0.48);
+    // The lower of the Choice's confidence (0.4) and the fit's, |2 × 0.8 − 1| = 0.6.
+    expect(out.confidence).toBe(0.4);
     expect(classifyFailed(out, ["review"])).toBe(true);
     expect(classifyFailed(out, ["other"])).toBe(false);
   });
@@ -103,11 +112,67 @@ describe("classify: core / single", () => {
     expect(strict.action).toBe("review");
   });
 
-  test("other label is reported and can fail", async () => {
-    const { ask } = fakeAsk({ label: pick("other") });
+  test("other comes from the fit question, whatever the Choice picked, and can fail", async () => {
+    const { ask } = fakeAsk({ label: pick(two[0]!.label, 0.95), fits__label: yes(0.1) });
     const out = await runClassify(ask, { text: "t", labels: two, other: true, minConfidence: 0.6 });
-    expect(out.label).toBe("other");
+    expect(out).toMatchObject({ label: "other", probability: 0.9, confidence: 0.8, action: "auto" });
     expect(classifyFailed(out, ["other"])).toBe(true);
+  });
+
+  test("--check-order: the same label both ways keeps the gate; a different one is review", async () => {
+    const same = fakeAsk({ label: pick("billing", 0.9) });
+    const labels = [
+      { label: "billing", description: null },
+      { label: "tech", description: null },
+    ];
+    const agreed = await runClassify(same.ask, {
+      text: "t",
+      labels,
+      other: false,
+      minConfidence: 0.6,
+      checkOrder: true,
+    });
+    expect(same.calls).toHaveLength(2);
+    expect(Object.keys((same.calls[1]!.questions.label as { criteria: object }).criteria)).toEqual([
+      "tech",
+      "billing",
+    ]);
+    expect(agreed).toMatchObject({
+      label: "billing",
+      action: "auto",
+      order_check: { label: "billing", probability: 0.9, agreed: true },
+      usage: { input_tokens: 20, output_tokens: 4 },
+    });
+    // Always picks whichever label is listed first: an order effect.
+    const first = fakeAsk((q) => ({
+      label: pick(Object.keys((q.label as { criteria: object }).criteria)[0]!, 0.9),
+    }));
+    const swayed = await runClassify(first.ask, {
+      text: "t",
+      labels,
+      other: false,
+      minConfidence: 0.6,
+      checkOrder: true,
+    });
+    expect(swayed).toMatchObject({
+      label: "billing",
+      action: "review",
+      order_check: { label: "tech", agreed: false },
+    });
+    expect(classifyFailed(swayed, ["review"])).toBe(true);
+    const off = await runClassify(fakeAsk({ label: pick("billing") }).ask, {
+      text: "t",
+      labels,
+      other: false,
+      minConfidence: 0.6,
+    });
+    expect(off.order_check).toBeNull();
+  });
+
+  test("without --other no fit question is asked", async () => {
+    const { ask, calls } = fakeAsk({ label: pick(two[0]!.label, 0.95) });
+    await runClassify(ask, { text: "t", labels: two, other: false, minConfidence: 0.6 });
+    expect(Object.keys(calls[0]!.questions)).toEqual(["label"]);
   });
 
   test("rejects fewer than two labels and colliding labels", async () => {
@@ -198,14 +263,26 @@ describe("classify: core / taxonomy", () => {
 
   test("stops at other and flags review", async () => {
     const { ask } = fakeAsk((q) => {
-      const keys = Object.keys((q.label as { criteria: object }).criteria);
-      return { label: pick(keys.includes("hardware") ? "hardware" : "other", 0.9) };
+      const top = Object.keys((q.label as { criteria: object }).criteria).includes("hardware");
+      return { label: pick(top ? "hardware" : "laptop", 0.9), fits__label: yes(top ? 0.95 : 0.2) };
     });
     const out = await runClassifyTaxonomy(ask, { text: "t", taxonomy, other: true, minConfidence: 0.6 });
     expect(out.path).toEqual(["hardware"]);
     expect(out.stopped_at_other).toBe(true);
     expect(out.action).toBe("review");
     expect(classifyFailed(out, ["other"])).toBe(true);
+  });
+
+  test("a one-label level with --other asks only whether it fits", async () => {
+    const { ask, calls } = fakeAsk({ fits__label: yes(0.9) });
+    const out = await runClassifyTaxonomy(ask, {
+      text: "t",
+      taxonomy: { only: null },
+      other: true,
+      minConfidence: 0.6,
+    });
+    expect(Object.keys(calls[0]!.questions)).toEqual(["fits__label"]);
+    expect(out).toMatchObject({ path: ["only"], probability: 0.9, confidence: 0.8, stopped_at_other: false });
   });
 
   test("single-child levels are taken without a request", async () => {
@@ -335,12 +412,37 @@ describe("classify: cli", () => {
     expect(h.api().requests).toHaveLength(2);
   });
 
+  test("--check-order sends the labels reversed in a second request; disagreement is review", async () => {
+    // autoAnswer always picks the first option listed, so the two orders disagree.
+    const r = await h.run(["classify", "x", "-l", "a,b", "--check-order", "--json"]);
+    expect(h.api().requests).toHaveLength(2);
+    const orders = h
+      .api()
+      .requests.map((q) =>
+        Object.keys((q.body as { questions: { label: { criteria: object } } }).questions.label.criteria),
+      );
+    expect(orders).toContainEqual(["a", "b"]);
+    expect(orders).toContainEqual(["b", "a"]);
+    expect(JSON.parse(r.stdout)).toMatchObject({
+      label: "a",
+      action: "review",
+      order_check: { label: "b", agreed: false },
+      usage: { input_tokens: 84, output_tokens: 14 },
+    });
+    const text = await h.run(["classify", "x", "-l", "a,b", "--check-order"]);
+    expect(text.stdout).toContain("order check: reversed labels chose b (p 0.90)");
+    expect((await h.run(["classify", "x", "-l", "a,b", "--multi", "--check-order"])).stderr).toMatch(
+      /single mode only/,
+    );
+  });
+
   test("--dry-run shows the single-mode request", async () => {
     const r = await h.run(["classify", "x", "-l", "a,b:desc", "--other", "--dry-run"]);
-    expect(JSON.parse(r.stdout).questions.label.criteria).toEqual({
-      a: null,
-      b: "desc",
-      other: "None of the other labels fits",
+    const { questions } = JSON.parse(r.stdout);
+    expect(questions.label.criteria).toEqual({ a: null, b: "desc" });
+    expect(questions.fits__label).toMatchObject({
+      type: "noul",
+      instructions: 'Does at least one of these labels fit the content? Labels: "a", "b" (desc).',
     });
     expect(h.api().requests).toHaveLength(0);
   });

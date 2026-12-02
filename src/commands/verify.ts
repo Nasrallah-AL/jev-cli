@@ -93,6 +93,9 @@ export function renderVerify(out: VerifyOutput, ctx: CommandContext): View {
     table: { columns, rows },
     tail: [
       `${s.verified} verified · ${s.contradicted} contradicted · ${s.unsupported} unsupported · ${s.needs_review} need review (auto-accept ≥ ${out.auto_accept})`,
+      ...(out.truncated
+        ? [paint(c, "yellow", "The server cut the input to fit its context, so every verdict is review.")]
+        : []),
     ],
     usage: { usage: out.usage, model: out.model, provider: out.provider },
   };

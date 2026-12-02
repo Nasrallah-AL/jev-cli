@@ -34,6 +34,8 @@ Invoices, emails, forms, logs: anything where you need specific values and canno
 
 Per field: `value` (verbatim), `normalized`, `probability` (of the chosen candidate), `confidence`, `action` (`auto`, `review`, `none`), `candidates` (how many spans matched). Top level: `min_confidence`, and `min_probability` (`null` unless the probability is the gate). A field with many candidates has a low `confidence` even when one is clearly right, which is why `--min-probability` is the better gate here.
 
+Each field is two questions in the one request: which candidate is the field (a Choice, skipped when only one span matched), and whether any candidate is the field at all (yes/no). Below 0.5 on the second the field is `none`. Otherwise its probability is that answer times the candidate's Choice probability.
+
 | Builtin | Normalized form |
 | --- | --- |
 | `email` | lowercased |

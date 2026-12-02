@@ -4,7 +4,17 @@
 // Pattern: rerank_typesafe cookbook.
 
 import { noul } from "@typesafe-ai/sdk";
-import { ensureUniqueIds, MAX_CANDIDATE_CHARS, MAX_CANDIDATES, originalIds, truncate } from "../lib.js";
+import {
+  addUsage,
+  chunkByBudget,
+  ensureUniqueIds,
+  limitConcurrency,
+  MAX_CANDIDATE_CHARS,
+  MAX_CANDIDATES,
+  MAX_WIDE_CANDIDATES,
+  originalIds,
+  truncate,
+} from "../lib.js";
 import type { AskFn, Usage } from "../provider.js";
 
 export interface RerankCandidate {
@@ -40,36 +50,53 @@ export interface RerankOutput {
   usage: Usage;
 }
 
-export function buildRerankRequest(input: Pick<RerankInput, "query" | "candidates" | "criteria">) {
+function prepareCandidates(input: Pick<RerankInput, "query" | "candidates">, limit: number) {
   if (input.query.trim().length === 0) throw new Error("Query must not be empty.");
   if (input.candidates.length === 0) throw new Error("At least one candidate is required.");
-  if (input.candidates.length > MAX_CANDIDATES) {
-    throw new Error(
-      `Too many candidates (${input.candidates.length}); the limit is ${MAX_CANDIDATES} per call.`,
-    );
+  if (input.candidates.length > limit) {
+    throw new Error(`Too many candidates (${input.candidates.length}); the limit is ${limit} per call.`);
   }
-  const candidates = ensureUniqueIds(
+  return ensureUniqueIds(
     input.candidates.map((c) => ({ id: c.id ?? "", text: truncate(c.text, MAX_CANDIDATE_CHARS) })),
     "candidate",
   );
-  const what = input.criteria ?? "information that answers or directly addresses the query";
+}
+
+/** One request: a relevance Noul per candidate in `group`. */
+function requestFor(query: string, group: Array<{ id: string; text: string }>, criteria?: string) {
+  const what = criteria ?? "information that answers or directly addresses the query";
   const questions: Record<string, unknown> = {};
-  for (const c of candidates) {
+  for (const c of group) {
     questions[c.id] = noul(`Does candidate \`candidates.${c.id}\` contain ${what}?`, {
       true: "The candidate states or directly implies what the query asks for",
       false: "The candidate is off-topic or only superficially related",
     });
   }
-  const state = {
-    query: input.query,
-    candidates: Object.fromEntries(candidates.map((c) => [c.id, c.text])),
-  };
-  return { state, questions, candidates };
+  const state = { query, candidates: Object.fromEntries(group.map((c) => [c.id, c.text])) };
+  return { state, questions };
+}
+
+export function buildRerankRequest(input: Pick<RerankInput, "query" | "candidates" | "criteria">) {
+  const candidates = prepareCandidates(input, MAX_CANDIDATES);
+  return { ...requestFor(input.query, candidates, input.criteria), candidates };
 }
 
 export async function runRerank(ask: AskFn, input: RerankInput): Promise<RerankOutput> {
-  const { state, questions, candidates } = buildRerankRequest(input);
-  const { answers, usage, provider, model } = await ask(state, questions);
+  // Each candidate's question is independent of the others, so a list over 250 is split into
+  // several requests (in parallel, at most 4 at a time) with no change in what is asked.
+  const candidates = prepareCandidates(input, MAX_WIDE_CANDIDATES);
+  const groups =
+    candidates.length > MAX_CANDIDATES ? chunkByBudget(candidates, MAX_CANDIDATES) : [candidates];
+  const limited = limitConcurrency(4, ask);
+  const results = await Promise.all(
+    groups.map((g) => {
+      const { state, questions } = requestFor(input.query, g, input.criteria);
+      return limited(state, questions);
+    }),
+  );
+  const answers = Object.assign({}, ...results.map((r) => r.answers));
+  const usage = results.map((r) => r.usage).reduce(addUsage);
+  const { provider, model } = results[0]!;
   const original = originalIds(candidates);
   const scored = candidates
     .map((c, index) => ({

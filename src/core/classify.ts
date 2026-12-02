@@ -4,8 +4,8 @@
 // hierarchical_classification.
 
 import { choice, noul } from "@typesafe-ai/sdk";
-import { type ChoiceGate, choiceAction, sanitizeId } from "../lib.js";
-import type { AskFn, Usage } from "../provider.js";
+import { addUsage, type ChoiceGate, choiceAction, fitId, fittedChoice, sanitizeId } from "../lib.js";
+import type { AskFn, AskResult, Usage } from "../provider.js";
 
 export interface LabelDef {
   label: string;
@@ -63,20 +63,30 @@ function validateLabels(labels: LabelDef[], min = 2): Map<string, LabelDef> {
   return byKey;
 }
 
-function criteriaFor(byKey: Map<string, LabelDef>, other: boolean): Record<string, string | null> {
-  const criteria: Record<string, string | null> = Object.fromEntries(
-    [...byKey.entries()].map(([k, l]) => [k, l.description]),
-  );
-  if (other) criteria[OTHER_LABEL] = "None of the other labels fits";
-  return criteria;
+function criteriaFor(byKey: Map<string, LabelDef>): Record<string, string | null> {
+  return Object.fromEntries([...byKey.entries()].map(([k, l]) => [k, l.description]));
 }
 
-/** Probability the API gave the option it chose, or null. */
-// biome-ignore lint/suspicious/noExplicitAny: answer payloads are the SDK's loosely typed union
-function chosenProbability(a: any): number | null {
-  const key: unknown = a?.choice;
-  const p: unknown = typeof key === "string" ? a?.probabilities?.[key] : undefined;
-  return typeof p === "number" ? p : null;
+/**
+ * `--other`: TypeSafe advises against an "other" option inside the Choice, so a
+ * separate Noul asks whether any label fits; the Choice only says which one.
+ */
+function fitQuestion(byKey: Map<string, LabelDef>, noun: "labels" | "categories", where = "") {
+  const list = [...byKey.values()]
+    .map((l) => `"${l.label}"${l.description ? ` (${l.description})` : ""}`)
+    .join(", ");
+  return noul(
+    `Does at least one of these ${noun} fit the content${where}? ${noun[0]!.toUpperCase()}${noun.slice(1)}: ${list}.`,
+  );
+}
+
+/** Report an answer key as the caller's label (`other` stays `other`). */
+function labelOf(byKey: Map<string, LabelDef>, key: string): string {
+  return key === OTHER_LABEL ? OTHER_LABEL : (byKey.get(key)?.label ?? key);
+}
+
+function relabel(byKey: Map<string, LabelDef>, probs: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(probs).map(([k, p]) => [labelOf(byKey, k), p]));
 }
 
 // ── single ──────────────────────────────────────────────────────────────────
@@ -90,6 +100,16 @@ export interface ClassifyInput {
   /** `minProbability` (when set) or `minConfidence` at or above which the label is `auto`. */
   minConfidence: number;
   minProbability?: number;
+  /** Ask again with the labels in reverse order; a different answer makes the result `review`. */
+  checkOrder?: boolean;
+}
+
+/** The answer to the same question with the options in reverse order (`--check-order`). */
+export interface ClassifyOrderCheck {
+  label: string | null;
+  probability: number | null;
+  /** Both orders chose the same label. */
+  agreed: boolean;
 }
 
 export interface ClassifyOutput {
@@ -106,6 +126,8 @@ export interface ClassifyOutput {
   min_confidence: number;
   /** Set when the gate is on `probability`; null when it is on `confidence`. */
   min_probability: number | null;
+  /** Null unless `--check-order` asked a second time with the labels reversed. */
+  order_check: ClassifyOrderCheck | null;
   usage: Usage;
 }
 
@@ -113,40 +135,52 @@ export function buildClassifyRequest(
   input: Pick<ClassifyInput, "text" | "labels" | "instructions" | "other">,
 ) {
   const byKey = validateLabels(input.labels);
-  const questions = {
-    label: choice(
-      input.instructions ?? "Which label best describes the content?",
-      criteriaFor(byKey, input.other),
-    ),
+  const questions: Record<string, unknown> = {
+    label: choice(input.instructions ?? "Which label best describes the content?", criteriaFor(byKey)),
   };
+  if (input.other) questions[fitId("label")] = fitQuestion(byKey, "labels");
   return { state: input.text, questions, byKey };
 }
 
 export async function runClassify(ask: AskFn, input: ClassifyInput): Promise<ClassifyOutput> {
   const { state, questions, byKey } = buildClassifyRequest(input);
-  const { answers, usage, provider, model } = await ask(state, questions);
-  const a = answers.label;
-  const key: string | undefined = a?.choice;
-  const label = key === undefined ? null : key === OTHER_LABEL ? OTHER_LABEL : (byKey.get(key)?.label ?? key);
-  const confidence: number | null = typeof a?.confidence === "number" ? a.confidence : null;
-  const probability = chosenProbability(a);
-  const probabilities: Record<string, number> = {};
-  for (const [k, p] of Object.entries((a?.probabilities ?? {}) as Record<string, number>)) {
-    probabilities[k === OTHER_LABEL ? OTHER_LABEL : (byKey.get(k)?.label ?? k)] = p;
-  }
+  // Option order is a known weak spot: --check-order asks the same question with the labels
+  // reversed, in parallel, and treats a different answer as a reason to look.
+  const reversed = input.checkOrder
+    ? buildClassifyRequest({ ...input, labels: [...input.labels].reverse() })
+    : null;
+  const [first, second] = await Promise.all([
+    ask(state, questions),
+    reversed ? ask(reversed.state, reversed.questions) : Promise.resolve(null),
+  ]);
+  const read = (answers: AskResult["answers"]) => {
+    const r = fittedChoice(answers.label, input.other ? answers[fitId("label")] : undefined, OTHER_LABEL);
+    return { ...r, label: r.key === undefined ? null : labelOf(byKey, r.key) };
+  };
+  const { label, confidence, probability, probabilities: raw } = read(first.answers);
+  const check = second ? read(second.answers) : null;
+  const orderCheck: ClassifyOrderCheck | null = check
+    ? {
+        label: check.label,
+        probability: check.probability,
+        agreed: check.label !== null && check.label === label,
+      }
+    : null;
+  const gate = choiceAction(probability, confidence, input);
   return {
     command: "classify",
     mode: "single",
-    model,
-    provider,
+    model: first.model,
+    provider: first.provider,
     label,
     confidence,
     probability,
-    action: choiceAction(probability, confidence, input),
-    probabilities,
+    action: orderCheck && !orderCheck.agreed ? "review" : gate,
+    probabilities: relabel(byKey, raw),
     min_confidence: input.minConfidence,
     min_probability: input.minProbability ?? null,
-    usage,
+    order_check: orderCheck,
+    usage: second ? addUsage(first.usage, second.usage) : first.usage,
   };
 }
 
@@ -286,25 +320,30 @@ export async function runClassifyTaxonomy(
     }
     const byKey = validateLabels(labels, 1);
     const where = path.length ? ` within "${path.join(" > ")}"` : "";
-    const questions = {
-      label: choice(
+    // One label plus --other: only whether it fits is left to ask.
+    const onlyKey = byKey.size === 1 ? [...byKey.keys()][0]! : undefined;
+    const questions: Record<string, unknown> = {};
+    if (onlyKey === undefined) {
+      questions.label = choice(
         `${input.instructions ?? "Which category best describes the content"}${where}?`,
-        criteriaFor(byKey, input.other),
-      ),
-    };
+        criteriaFor(byKey),
+      );
+    }
+    if (input.other) questions[fitId("label")] = fitQuestion(byKey, "categories", where);
     const res = await ask(input.text, questions);
     usage.input_tokens += res.usage.input_tokens;
     usage.output_tokens += res.usage.output_tokens;
     model = res.model;
     provider = res.provider;
-    const a = res.answers.label;
-    const key: string | undefined = a?.choice;
-    const probabilities: Record<string, number> = {};
-    for (const [k, p] of Object.entries((a?.probabilities ?? {}) as Record<string, number>)) {
-      probabilities[k === OTHER_LABEL ? OTHER_LABEL : (byKey.get(k)?.label ?? k)] = p;
-    }
-    const confidence: number | null = typeof a?.confidence === "number" ? a.confidence : null;
-    const probability = chosenProbability(a);
+    const r = fittedChoice(
+      res.answers.label,
+      input.other ? res.answers[fitId("label")] : undefined,
+      OTHER_LABEL,
+      onlyKey,
+    );
+    const key = r.key;
+    const probabilities = relabel(byKey, r.probabilities);
+    const { confidence, probability } = r;
     if (key === undefined) break;
     if (key === OTHER_LABEL) {
       stoppedAtOther = true;

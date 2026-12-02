@@ -42,16 +42,22 @@ describe("route: core", () => {
     });
   });
 
-  test("one handler Choice with a none option plus speculative arg questions for every handler", () => {
+  test("a handler Choice, a separate 'does any apply?' question, and speculative args for every handler", () => {
     const { questions } = buildRouteRequest({ request: "r", handlers });
     expect(Object.keys(questions)).toEqual([
       "handler",
+      "fits__handler",
       "arg__refund__scope",
       "arg__refund__urgent",
       "arg__refund__anger",
     ]);
     const h = questions.handler as { criteria: Record<string, unknown> };
-    expect(Object.keys(h.criteria)).toEqual(["refund", "cancel", "support", "none"]);
+    expect(Object.keys(h.criteria)).toEqual(["refund", "cancel", "support"]);
+    expect(questions.fits__handler).toMatchObject({
+      type: "noul",
+      instructions:
+        "Does at least one of these handlers apply to this request? Handlers: `refund` (give money back), `cancel` (stop an order), `support`.",
+    });
     const scope = questions.arg__refund__scope as { instructions: string; criteria: Record<string, unknown> };
     expect(scope.instructions).toMatch(/^Assuming the request should be handled by `refund`/);
     expect(Object.keys(scope.criteria)).toEqual(["full", "partial", "unspecified"]);
@@ -85,23 +91,26 @@ describe("route: core", () => {
     expect(out.args.urgent).toEqual({ type: "noul", value: null, probability: undefined });
     expect(routeFailed(out, ["review"])).toBe(true);
 
-    const { ask: none } = fakeAsk({ handler: pick("none", 0.95) });
+    const { ask: none } = fakeAsk({ handler: pick("refund", 0.95), fits__handler: yes(0.05) });
     const un = await runRoute(none, { request: "r", handlers, minConfidence: 0.6 });
-    expect(un).toMatchObject({ handler: null, action: "none", args: {} });
+    expect(un).toMatchObject({ handler: null, probability: 0.95, action: "none", args: {} });
+    expect(un.probabilities).toMatchObject({ refund: 0.0475, none: 0.95 });
     expect(routeFailed(un, ["unrouted"])).toBe(true);
   });
 });
 
 describe("route: core / probability gate", () => {
   const handlers = { refund: { description: null, args: {} }, cancel: { description: null, args: {} } };
-  // Three options (refund, cancel, none) with 0.7 on top: confidence (0.7 - 1/3) / (2/3) = 0.55.
+  // Two handlers with 0.7875 on top: confidence 2 × 0.7875 − 1 = 0.575. A fit of 0.8889
+  // makes refund's probability 0.7 and the fit's own confidence 0.7778.
   const answer = {
     handler: {
       type: "choice",
       choice: "refund",
-      confidence: 0.55,
-      probabilities: { refund: 0.7, cancel: 0.2, none: 0.1 },
+      confidence: 0.575,
+      probabilities: { refund: 0.7875, cancel: 0.2125 },
     },
+    fits__handler: yes(0.8889),
   };
 
   test("reports the chosen handler's probability; --min-probability makes it the gate", async () => {
@@ -117,9 +126,7 @@ describe("route: core / probability gate", () => {
   });
 
   test("none stays unrouted whatever the gate", async () => {
-    const none = {
-      handler: { ...answer.handler, choice: "none", probabilities: { none: 0.9, refund: 0.1 } },
-    };
+    const none = { ...answer, fits__handler: yes(0.1) };
     const out = await runRoute(fakeAsk(none).ask, {
       request: "r",
       handlers,
@@ -127,6 +134,87 @@ describe("route: core / probability gate", () => {
       minProbability: 0.5,
     });
     expect(out).toMatchObject({ handler: null, probability: 0.9, action: "none" });
+  });
+
+  test("--check-order: asks the routing question again with handlers reversed and no args", async () => {
+    const full = parseHandlers({
+      refund: { args: { scope: { type: "choice", options: ["full", "partial"] } } },
+      cancel: null,
+    });
+    const same = fakeAsk({ handler: pick("refund", 0.9), fits__handler: yes(0.95) });
+    const agreed = await runRoute(same.ask, {
+      request: "r",
+      handlers: full,
+      minConfidence: 0.6,
+      checkOrder: true,
+    });
+    expect(same.calls).toHaveLength(2);
+    expect(Object.keys(same.calls[1]!.questions)).toEqual(["handler", "fits__handler"]);
+    expect(Object.keys((same.calls[1]!.questions.handler as { criteria: object }).criteria)).toEqual([
+      "cancel",
+      "refund",
+    ]);
+    expect(agreed).toMatchObject({
+      handler: "refund",
+      action: "auto",
+      order_check: { handler: "refund", agreed: true },
+    });
+
+    const first = fakeAsk((q) => ({
+      handler: pick(Object.keys((q.handler as { criteria: object }).criteria)[0]!, 0.9),
+      fits__handler: yes(0.95),
+    }));
+    const swayed = await runRoute(first.ask, {
+      request: "r",
+      handlers: full,
+      minConfidence: 0.6,
+      checkOrder: true,
+    });
+    expect(swayed).toMatchObject({
+      handler: "refund",
+      action: "review",
+      order_check: { handler: "cancel", agreed: false },
+    });
+
+    // One order routes, the other declines: still a disagreement.
+    let n = 0;
+    const split = fakeAsk(() => ({
+      handler: pick("refund", 0.9),
+      fits__handler: yes(n++ === 0 ? 0.2 : 0.9),
+    }));
+    const unsure = await runRoute(split.ask, {
+      request: "r",
+      handlers: full,
+      minConfidence: 0.6,
+      checkOrder: true,
+    });
+    expect(unsure).toMatchObject({
+      handler: null,
+      action: "review",
+      order_check: { handler: "refund", agreed: false },
+    });
+    expect(routeFailed(unsure, ["review"])).toBe(true);
+  });
+
+  test("one handler: no Choice, only whether it applies", async () => {
+    const one = { refund: { description: "money back", args: {} } };
+    expect(Object.keys(buildRouteRequest({ request: "r", handlers: one }).questions)).toEqual([
+      "fits__handler",
+    ]);
+    const yesOut = await runRoute(fakeAsk({ fits__handler: yes(0.9) }).ask, {
+      request: "r",
+      handlers: one,
+      minConfidence: 0.6,
+    });
+    expect(yesOut).toMatchObject({ handler: "refund", probability: 0.9, confidence: 0.8, action: "auto" });
+    const noOut = await runRoute(fakeAsk({ fits__handler: yes(0.2) }).ask, {
+      request: "r",
+      handlers: one,
+      minConfidence: 0.6,
+    });
+    expect(noOut).toMatchObject({ handler: null, probability: 0.8, action: "none" });
+    const silent = await runRoute(fakeAsk({}).ask, { request: "r", handlers: one, minConfidence: 0.6 });
+    expect(silent).toMatchObject({ handler: null, probability: null, action: "none" });
   });
 });
 
@@ -165,6 +253,7 @@ describe("route: cli", () => {
     expect(out.args.scope).toMatchObject({ type: "choice", value: "full" });
     expect(Object.keys((h.api().requests[0]!.body as { questions: object }).questions)).toEqual([
       "handler",
+      "fits__handler",
       "arg__refund__scope",
     ]);
   });
@@ -184,13 +273,21 @@ describe("route: cli", () => {
       (await h.run(["route", "x", "-H", "a,b", "--min-probability", "0.95", "--fail-on", "review"])).code,
     ).toBe(2);
     const d = await h.run(["route", "x", "-H", "a:one,b", "--dry-run"]);
-    expect(JSON.parse(d.stdout).questions.handler.criteria).toEqual({
-      a: "one",
-      b: null,
-      none: "None of the handlers applies to this request",
-    });
+    const sent = JSON.parse(d.stdout).questions;
+    expect(sent.handler.criteria).toEqual({ a: "one", b: null });
+    expect(sent.fits__handler.instructions).toBe(
+      "Does at least one of these handlers apply to this request? Handlers: `a` (one), `b`.",
+    );
     expect((await h.run(["route", "x"])).stderr).toMatch(/exactly one of/);
     expect((await h.run(["route", "x", "-H", "none:x"])).stderr).toMatch(/reserved/);
+  });
+
+  test("--check-order: two requests; disagreement shows in text and as review", async () => {
+    const r = await h.run(["route", "x", "-H", "a,b", "--check-order", "--fail-on", "review"]);
+    expect(r.code).toBe(2);
+    expect(h.api().requests).toHaveLength(2);
+    expect(r.stdout).toMatch(/^a\s+p 0\.90\s+conf 0\.88\s+review/);
+    expect(r.stdout).toContain("order check: reversed handlers chose b (p 0.90)");
   });
 
   test("batchable: rows are requests, handlers shared", async () => {

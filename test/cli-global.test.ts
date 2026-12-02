@@ -87,6 +87,16 @@ describe("global behavior", () => {
     expect(r.stderr).toMatch(/No credentials found/);
   });
 
+  test("-P local talks to JEV_LOCAL_URL and reports provider local", async () => {
+    const r = await h.run(["classify", "x", "-l", "a,b", "-P", "local", "--json"], {
+      noApi: true,
+      env: { JEV_LOCAL_URL: h.api().url, JEV_LOCAL_API_KEY: "test-key" },
+    });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ label: "a", provider: "local" });
+    expect(h.api().requests[0]!.headers.authorization).toBe("Bearer test-key");
+  });
+
   test("jev-preview on OpenRouter is refused before any request", async () => {
     const r = await h.run(["screen", "hello", "-P", "openrouter", "-m", "jev-preview"], {
       noApi: true,
@@ -159,6 +169,31 @@ describe("models", () => {
     expect(JSON.parse(r.stdout)).toMatchObject({ command: "models", method: "GET" });
     expect(JSON.parse(r.stdout).url).toMatch(/\/v1\/models$/);
     expect(h.api().requests).toHaveLength(0);
+  });
+
+  test("-P local lists the local server's models, or says it has no list", async () => {
+    const env = { JEV_LOCAL_URL: h.api().url, JEV_LOCAL_API_KEY: "test-key" };
+    const r = await h.run(["models", "-P", "local", "--json"], { noApi: true, env });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ provider: "local" });
+    // A server without GET /v1/models (laya-serve): the fake answers 404 under another prefix.
+    const none = await h.run(["models", "-P", "local"], {
+      noApi: true,
+      env: { ...env, JEV_LOCAL_URL: `${h.api().url}/laya` },
+    });
+    expect(none.code).toBe(1);
+    expect(none.stderr).toContain(`The local server at ${h.api().url}/laya does not list its models`);
+  });
+
+  test("other providers get a message that names what does work", async () => {
+    const r = await h.run(["models", "-P", "openrouter"], {
+      noApi: true,
+      env: { OPENROUTER_API_KEY: "sk-or-test" },
+    });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(
+      /does not work with openrouter\. Use -P typesafe with a TypeSafe key, or -P local/,
+    );
   });
 });
 

@@ -85,6 +85,7 @@ export function renderScreen(out: ScreenOutput, ctx: CommandContext): View {
       ["injection", formatProbability(p.injection)],
       ["substance", formatProbability(p.substance)],
       ["relevance", formatProbability(p.relevance)],
+      ["truncated", out.truncated ? "yes" : "no"],
     ],
     usage: { usage: out.usage, model: out.model, provider: out.provider },
   };

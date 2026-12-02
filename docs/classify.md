@@ -27,7 +27,8 @@ Label issues, route tickets, tag content, sort documents into a catalog. Prefer 
 | `--labels-json <ref>` | `["a","b"]`, `[{"label","description"}]`, or `{"label": "description"}` | |
 | `-t, --taxonomy <ref>` | Nested JSON, e.g. `{"hardware": {"laptop": null, "phone": null}, "software": ["os", "app"]}` | |
 | `--multi` | One yes/no probability per label instead of picking one | off |
-| `--other` | Add an `other` option so the model can say nothing fits (single and taxonomy) | off |
+| `--other` | Let the result be `other` when no label fits (single and taxonomy). Asked as a separate yes/no question next to the Choice, as TypeSafe recommends, not as an extra option. | off |
+| `--check-order` | Single mode: ask a second time, in parallel, with the labels in reverse order. If the two answers differ, `action` is `review` and `order_check` says what the reversed order chose. Doubles the cost. | off |
 | `-i, --instructions <text>` | Replace the default question | |
 | `--min-confidence <p>` | Below this confidence the result is `review` | `0.6` |
 | `--min-probability <p>` | Gate on the label's (or path's) probability instead of confidence. Recommended; `0.7` is a reasonable start. Not combinable with `--min-confidence`. | off |
@@ -48,7 +49,9 @@ bug  p 0.93  conf 0.91  auto
 [bug 0.93, question 0.04, feature 0.02, other 0.01]
 ```
 
-The JSON adds `min_confidence` and `min_probability`; `min_probability` is `null` unless the probability is the gate.
+The JSON adds `min_confidence` and `min_probability`; `min_probability` is `null` unless the probability is the gate. Single mode also has `order_check`: `null`, or with `--check-order` `{label, probability, agreed}` from the reversed order.
+
+With `--other`, one request carries two questions: the Choice over your labels, and a yes/no question asking whether any of them fits. Below 0.5 the result is `other`, with probability one minus the fit. Otherwise the label's probability is the fit times its Choice probability, so `probabilities` stays one distribution that includes `other`. Its confidence is the lower of the Choice's and the fit's (`|2 × fit − 1|`), so an unsure fit also sends the result to `review`.
 
 ## Tips
 

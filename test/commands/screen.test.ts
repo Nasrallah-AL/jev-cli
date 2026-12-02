@@ -36,6 +36,66 @@ describe("screen: core", () => {
   });
 });
 
+describe("screen: core / truncated input", () => {
+  const truncatedAsk = (answers: Record<string, unknown>) => {
+    const { ask } = fakeAsk(answers);
+    return (async (state, questions) => ({
+      ...(await ask(state, questions)),
+      truncated: true,
+    })) as typeof ask;
+  };
+
+  test("a pass or skip on a cut input becomes review, with the reason", async () => {
+    const out = await runScreen(truncatedAsk({ injection: yes(0.01), substance: yes(0.9) }), {
+      text: "x",
+      blockAt: 0.75,
+      reviewAt: 0.25,
+    });
+    expect(out.truncated).toBe(true);
+    expect(out.recommendation.action).toBe("review");
+    expect(out.recommendation.reason).toMatch(/^the server cut the input.*would be pass/);
+    expect(screenFailed(out, ["review"])).toBe(true);
+    const skip = await runScreen(truncatedAsk({ injection: yes(0.01), substance: yes(0.1) }), {
+      text: "x",
+      blockAt: 0.75,
+      reviewAt: 0.25,
+    });
+    expect(skip.recommendation.action).toBe("review");
+  });
+
+  test("a block on a cut input stays block; an uncut input reports truncated false", async () => {
+    const block = await runScreen(truncatedAsk({ injection: yes(0.95), substance: yes(0.9) }), {
+      text: "x",
+      blockAt: 0.75,
+      reviewAt: 0.25,
+    });
+    expect(block.recommendation.action).toBe("block");
+    const plain = await runScreen(fakeAsk({ injection: yes(0.01), substance: yes(0.9) }).ask, {
+      text: "x",
+      blockAt: 0.75,
+      reviewAt: 0.25,
+    });
+    expect(plain).toMatchObject({ truncated: false, recommendation: { action: "pass" } });
+  });
+});
+
+describe("screen: cli / truncated input", () => {
+  const h = cliHarness({
+    injection: yes(0.01),
+    substance: yes(0.9),
+    __usage: { truncated: true, state_tokens_dropped: 120 },
+  });
+
+  test("a server that cut the input turns a pass into review: exit 2 with --fail-on review", async () => {
+    const r = await h.run(["screen", "long page", "--fail-on", "review"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toMatch(/^REVIEW\s+the server cut the input/);
+    expect(r.stderr).toMatch(/truncated the input \(120 tokens dropped\)/);
+    const j = JSON.parse((await h.run(["screen", "long page", "--json"])).stdout);
+    expect(j).toMatchObject({ truncated: true, recommendation: { action: "review" } });
+  });
+});
+
 describe("screen: cli", () => {
   const h = cliHarness({ injection: yes(0.98), substance: yes(0.9), relevance: yes(0.8) });
 

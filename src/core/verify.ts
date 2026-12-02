@@ -38,6 +38,8 @@ export interface VerifyOutput {
   auto_accept: number;
   summary: { verified: number; contradicted: number; unsupported: number; needs_review: number };
   results: VerifyResultItem[];
+  /** The server cut the input, so verdicts may rest on part of it; every result is then review. */
+  truncated: boolean;
   usage: Usage;
 }
 
@@ -52,6 +54,10 @@ export function buildVerifyRequest(input: Omit<VerifyInput, "autoAccept">) {
     "claim",
   );
 
+  // The claim's text is quoted in its question on purpose. Referring to it by id alone (it is in
+  // the state too) was measured on Jev 1.14 over 24 claims: one fewer right, mean probability of
+  // the right verdict 0.99 -> 0.96, and no gain against claims written to steer the verdict
+  // (4 of 4 resisted either way). See SECURITY.md on untrusted claims.
   const questions: Record<string, unknown> = {};
   for (const claim of claims) {
     questions[`relation_${claim.id}`] = choice(
@@ -84,7 +90,7 @@ export function buildVerifyRequest(input: Omit<VerifyInput, "autoAccept">) {
 
 export async function runVerify(ask: AskFn, input: VerifyInput): Promise<VerifyOutput> {
   const { state, questions, claims, evidence } = buildVerifyRequest(input);
-  const { answers, usage, provider, model } = await ask(state, questions);
+  const { answers, usage, provider, model, truncated = false } = await ask(state, questions);
   const original = originalIds(evidence);
 
   const results: VerifyResultItem[] = claims.map((claim) => {
@@ -98,7 +104,8 @@ export async function runVerify(ask: AskFn, input: VerifyInput): Promise<VerifyO
       verdict,
       probabilities: relation?.probabilities ?? null,
       confidence,
-      action: verifyAction(confidence, input.autoAccept),
+      // A claim judged on cut evidence (or a cut claim list) cannot stand on its own.
+      action: truncated ? "review" : verifyAction(confidence, input.autoAccept),
       supporting_evidence:
         source?.choice && source.choice !== "none" ? (original.get(source.choice) ?? source.choice) : null,
     };
@@ -116,6 +123,7 @@ export async function runVerify(ask: AskFn, input: VerifyInput): Promise<VerifyO
       needs_review: results.filter((r) => r.action === "review").length,
     },
     results,
+    truncated,
     usage,
   };
 }

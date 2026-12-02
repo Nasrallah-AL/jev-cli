@@ -22,6 +22,7 @@ export interface RouteFlags {
   instructions?: string;
   minConfidence?: string;
   minProbability?: string;
+  checkOrder?: boolean;
   stateJson?: boolean;
   failOn?: string;
 }
@@ -68,6 +69,7 @@ export async function routeAction(
     request,
     handlers,
     instructions: flags.instructions,
+    checkOrder: Boolean(flags.checkOrder),
     ...gate,
   });
   emit(ctx.output, output, () => renderRoute(output, ctx));
@@ -80,12 +82,25 @@ export function renderRoute(out: RouteOutput, ctx: CommandContext): View {
     .sort(([, a], [, b]) => b - a)
     .map(([k, v]) => `${k} ${formatProbability(v)}`)
     .join(", ");
+  const review = out.action === "review" ? `  ${paint(c, "yellow", "review")}` : "";
   const head = [
     out.handler === null
-      ? `${paint(c, ["bold", "yellow"], "no handler")}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}`
-      : `${paint(c, ["bold", "green"], out.handler)}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}  ${out.action === "review" ? paint(c, "yellow", "review") : paint(c, "dim", "auto")}`,
+      ? `${paint(c, ["bold", "yellow"], "no handler")}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}${review}`
+      : `${paint(c, ["bold", "green"], out.handler)}  p ${formatProbability(out.probability)}  conf ${formatProbability(out.confidence)}  ${review ? review.trim() : paint(c, "dim", "auto")}`,
     paint(c, "dim", `[${dist}]`),
   ];
+  const oc = out.order_check;
+  if (oc) {
+    head.push(
+      oc.agreed
+        ? paint(c, "dim", "order check: same answer with the handlers reversed")
+        : paint(
+            c,
+            "yellow",
+            `order check: reversed handlers chose ${oc.handler ?? "none"} (p ${formatProbability(oc.probability)})`,
+          ),
+    );
+  }
   const kv: Array<[string, string]> = [
     ["handler", out.handler ?? ""],
     ["confidence", formatProbability(out.confidence)],
@@ -100,6 +115,7 @@ export function renderRoute(out: RouteOutput, ctx: CommandContext): View {
     );
     kv.push([`arg.${name}`, a.value === null ? "" : String(a.value)]);
   }
+  if (oc) kv.push(["order_agreed", oc.agreed ? "yes" : "no"]);
   return { head, kv, usage: { usage: out.usage, model: out.model, provider: out.provider } };
 }
 
@@ -117,6 +133,7 @@ export function prepareRouteBatch(flags: RouteFlags, ctx: CommandContext): Batch
       request,
       handlers,
       instructions: flags.instructions,
+      checkOrder: Boolean(flags.checkOrder),
       ...gate,
     });
     return { output, failed: routeFailed(output, failOn) };
@@ -139,6 +156,10 @@ export function registerRoute(
       "--min-probability <p>",
       "gate on the chosen handler's probability instead of confidence (recommended; e.g. 0.7)",
     )
+    .option(
+      "--check-order",
+      "ask again with the handlers reversed; a different answer is 'review' (2 requests)",
+    )
     .option("--state-json", "parse the request as JSON")
     .option(
       "--fail-on <list>",
@@ -151,7 +172,7 @@ Handlers JSON: {"name": "description" | null | {"description": "...", "args": {"
   spec: {"type": "choice", "options": ["a","b"] | {"a": "desc"}, "instructions"?: "..."}
         {"type": "noul", "instructions": "yes/no question"}
         {"type": "score", "levels": ["low","mid","high"], "instructions"?: "..."}
-A "none" option is always added so the model can say nothing fits (action: none).
+A separate yes/no question asks whether any handler applies, so the model can decline (action: none).
 Argument questions for every handler run in the same request; only the chosen handler's are returned.
 
 Examples:

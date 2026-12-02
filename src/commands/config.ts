@@ -21,6 +21,8 @@ export function credentialReport(env: NodeJS.ProcessEnv) {
     CLOUDFLARE_API_TOKEN: mask(env.JEV_CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_API_TOKEN),
     CLOUDFLARE_ACCOUNT_ID: mask(env.CLOUDFLARE_ACCOUNT_ID),
     TYPESAFE_BASE_URL: env.TYPESAFE_BASE_URL ?? null,
+    JEV_LOCAL_URL: env.JEV_LOCAL_URL ?? null,
+    JEV_LOCAL_API_KEY: mask(env.JEV_LOCAL_API_KEY),
   };
 }
 

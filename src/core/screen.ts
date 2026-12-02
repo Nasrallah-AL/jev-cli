@@ -18,6 +18,8 @@ export interface ScreenOutput {
   probabilities: { injection: number; substance: number | null; relevance: number | null };
   thresholds: { block_at: number; review_at: number };
   recommendation: { action: ScreenAction; reason: string };
+  /** The server cut the input, so part of it was never screened; a pass or skip becomes review. */
+  truncated: boolean;
   usage: Usage;
 }
 
@@ -61,7 +63,7 @@ export async function runScreen(ask: AskFn, input: ScreenInput): Promise<ScreenO
     );
   }
   const { state, questions } = buildScreenRequest(input);
-  const { answers, usage, provider, model } = await ask(state, questions);
+  const { answers, usage, provider, model, truncated = false } = await ask(state, questions);
 
   const injection: number = typeof answers.injection?.noul === "number" ? answers.injection.noul : 0;
   const substance: number | undefined =
@@ -69,13 +71,20 @@ export async function runScreen(ask: AskFn, input: ScreenInput): Promise<ScreenO
   const relevance: number | undefined =
     input.purpose && typeof answers.relevance?.noul === "number" ? answers.relevance.noul : undefined;
 
-  const recommendation = screenRecommendation({
+  let recommendation = screenRecommendation({
     injection,
     substance,
     relevance,
     blockAt: input.blockAt,
     reviewAt: input.reviewAt,
   });
+  // An injection past the cut was never seen: a clean result proves nothing. A block stands.
+  if (truncated && recommendation.action !== "block" && recommendation.action !== "review") {
+    recommendation = {
+      action: "review",
+      reason: `the server cut the input to fit its context, so the rest was never screened (would be ${recommendation.action}: ${recommendation.reason})`,
+    };
+  }
 
   return {
     command: "screen",
@@ -84,6 +93,7 @@ export async function runScreen(ask: AskFn, input: ScreenInput): Promise<ScreenO
     probabilities: { injection, substance: substance ?? null, relevance: relevance ?? null },
     thresholds: { block_at: input.blockAt, review_at: input.reviewAt },
     recommendation,
+    truncated,
     usage,
   };
 }

@@ -53,9 +53,14 @@ export async function startFakeApi(handler: Handler): Promise<FakeApi> {
         return;
       }
       if (req.method === "POST" && req.url === "/v1/systemone") {
-        const answers = handler(body as Parameters<Handler>[0]);
+        // A handler can add usage fields (e.g. `truncated`) under the reserved key `__usage`.
+        const { __usage, ...answers } = handler(body as Parameters<Handler>[0]) as Record<string, unknown>;
         res.end(
-          JSON.stringify({ model: "jev-1.13.0", answers, usage: { input_tokens: 42, output_tokens: 7 } }),
+          JSON.stringify({
+            model: "jev-1.13.0",
+            answers,
+            usage: { input_tokens: 42, output_tokens: 7, ...(__usage as object | undefined) },
+          }),
         );
         return;
       }
@@ -102,12 +107,14 @@ function decodeBody(
 export function autoAnswer(overrides: Record<string, unknown> = {}): Handler {
   return ({ questions }) => {
     const answers: Record<string, unknown> = {};
+    if ("__usage" in overrides) answers.__usage = overrides.__usage;
     for (const [id, q] of Object.entries(questions)) {
       if (id in overrides) {
         answers[id] = overrides[id];
         continue;
       }
-      if (q.type === "noul") answers[id] = { type: "noul", noul: 0.05 };
+      // "Does any option fit?" questions say yes for sure, so the Choice next to them reads as it would alone.
+      if (q.type === "noul") answers[id] = { type: "noul", noul: id.startsWith("fits__") ? 1 : 0.05 };
       else if (q.type === "choice") {
         const keys = Object.keys(q.criteria);
         const probabilities = Object.fromEntries(

@@ -30,6 +30,7 @@ On every untrusted input an agent consumes: fetched web pages, emails, tickets, 
 | `probabilities.relevance` | The text is useful for `--purpose` (null without a purpose) |
 | `recommendation.action` | `pass`, `review`, `block`, or `skip` |
 | `recommendation.reason` | Which threshold fired |
+| `truncated` | The server cut the input to fit its context (a local model such as Laya can). A `pass` or `skip` then becomes `review`, since the cut part was never screened; a `block` stands. Always `false` on TypeSafe, which rejects input that is too long. |
 
 `block` and `review` come from the injection probability; `skip` from low substance or relevance. The recommendation is advisory: `jev` never blocks anything itself.
 

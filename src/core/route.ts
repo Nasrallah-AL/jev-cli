@@ -6,8 +6,8 @@
 import { choice, noul, score } from "@typesafe-ai/sdk";
 import { z } from "zod";
 import { formatZodError } from "../config.js";
-import { type ChoiceGate, choiceAction, sanitizeId } from "../lib.js";
-import type { AskFn, Usage } from "../provider.js";
+import { addUsage, type ChoiceGate, choiceAction, fitId, fittedChoice, sanitizeId } from "../lib.js";
+import type { AskFn, AskResult, Usage } from "../provider.js";
 
 const entry = z.union([z.string(), z.null()]);
 
@@ -79,6 +79,16 @@ export interface RouteInput extends ChoiceGate {
   request: unknown;
   handlers: Handlers;
   instructions?: string;
+  /** Ask again with the handlers in reverse order; a different answer makes the result `review`. */
+  checkOrder?: boolean;
+}
+
+/** The answer to the same routing question with the handlers in reverse order (`--check-order`). */
+export interface RouteOrderCheck {
+  handler: string | null;
+  probability: number | null;
+  /** Both orders chose the same handler (or both chose none). */
+  agreed: boolean;
 }
 
 export interface RoutedArg {
@@ -103,6 +113,8 @@ export interface RouteOutput {
   min_confidence: number;
   /** Set when the gate is on `probability`; null when it is on `confidence`. */
   min_probability: number | null;
+  /** Null unless `--check-order` asked a second time with the handlers reversed. */
+  order_check: RouteOrderCheck | null;
   usage: Usage;
 }
 
@@ -111,13 +123,23 @@ function argKey(handler: string, arg: string) {
 }
 
 export function buildRouteRequest(input: Pick<RouteInput, "request" | "handlers" | "instructions">) {
-  const criteria: Record<string, string | null> = Object.fromEntries(
-    Object.entries(input.handlers).map(([name, h]) => [name, h.description]),
+  const names = Object.keys(input.handlers);
+  const questions: Record<string, unknown> = {};
+  // With one handler there is nothing to choose, only whether it applies.
+  if (names.length > 1) {
+    const criteria: Record<string, string | null> = Object.fromEntries(
+      Object.entries(input.handlers).map(([name, h]) => [name, h.description]),
+    );
+    questions.handler = choice(input.instructions ?? "Which handler should process this request?", criteria);
+  }
+  // TypeSafe advises against a "none" option inside the Choice: a separate Noul
+  // asks whether any handler applies, and the Choice only says which one.
+  const list = Object.entries(input.handlers)
+    .map(([name, h]) => `\`${name}\`${h.description ? ` (${h.description})` : ""}`)
+    .join(", ");
+  questions[fitId("handler")] = noul(
+    `Does at least one of these handlers apply to this request? Handlers: ${list}.`,
   );
-  criteria[NONE_HANDLER] = "None of the handlers applies to this request";
-  const questions: Record<string, unknown> = {
-    handler: choice(input.instructions ?? "Which handler should process this request?", criteria),
-  };
   for (const [name, h] of Object.entries(input.handlers)) {
     for (const [arg, spec] of Object.entries(h.args)) {
       const premise = `Assuming the request should be handled by \`${name}\``;
@@ -144,13 +166,29 @@ export function buildRouteRequest(input: Pick<RouteInput, "request" | "handlers"
 
 export async function runRoute(ask: AskFn, input: RouteInput): Promise<RouteOutput> {
   const { state, questions } = buildRouteRequest(input);
-  const { answers, usage, provider, model } = await ask(state, questions);
-  const h = answers.handler;
-  const chosen: string | undefined = h?.choice;
-  const confidence: number | null = typeof h?.confidence === "number" ? h.confidence : null;
-  const probabilities: Record<string, number> = h?.probabilities ?? {};
-  const probability: number | null =
-    chosen !== undefined && typeof probabilities[chosen] === "number" ? probabilities[chosen] : null;
+  const names = Object.keys(input.handlers);
+  // --check-order: the routing question again with the handlers reversed (arguments left out,
+  // they do not depend on the order), in parallel. A different answer is a reason to look.
+  const reversed =
+    input.checkOrder && names.length > 1
+      ? buildRouteRequest({
+          ...input,
+          handlers: Object.fromEntries(
+            Object.entries(input.handlers)
+              .reverse()
+              .map(([name, h]) => [name, { ...h, args: {} }]),
+          ),
+        })
+      : null;
+  const [first, second] = await Promise.all([
+    ask(state, questions),
+    reversed ? ask(reversed.state, reversed.questions) : Promise.resolve(null),
+  ]);
+  const { answers, provider, model } = first;
+  const usage = second ? addUsage(first.usage, second.usage) : first.usage;
+  const read = (a: AskResult["answers"]) =>
+    fittedChoice(a.handler, a[fitId("handler")], NONE_HANDLER, names.length === 1 ? names[0] : undefined);
+  const { key: chosen, confidence, probability, probabilities } = read(answers);
 
   const args: Record<string, RoutedArg> = {};
   if (chosen && chosen !== NONE_HANDLER && input.handlers[chosen]) {
@@ -183,6 +221,16 @@ export async function runRoute(ask: AskFn, input: RouteInput): Promise<RouteOutp
   }
 
   const handler = chosen === undefined || chosen === NONE_HANDLER ? null : chosen;
+  let orderCheck: RouteOrderCheck | null = null;
+  if (second) {
+    const r = read(second.answers);
+    const other = r.key === undefined || r.key === NONE_HANDLER ? null : r.key;
+    orderCheck = {
+      handler: other,
+      probability: r.probability,
+      agreed: r.key !== undefined && other === handler,
+    };
+  }
   return {
     command: "route",
     model,
@@ -190,11 +238,18 @@ export async function runRoute(ask: AskFn, input: RouteInput): Promise<RouteOutp
     handler,
     confidence,
     probability,
-    action: handler === null ? "none" : choiceAction(probability, confidence, input),
+    // Orders that disagree, even on whether to route at all, go to a person.
+    action:
+      orderCheck && !orderCheck.agreed
+        ? "review"
+        : handler === null
+          ? "none"
+          : choiceAction(probability, confidence, input),
     probabilities,
     args,
     min_confidence: input.minConfidence,
     min_probability: input.minProbability ?? null,
+    order_check: orderCheck,
     usage,
   };
 }

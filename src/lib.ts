@@ -3,6 +3,32 @@
 
 /** Max candidates in one `find` call. TypeSafe Choice supports up to 255 options. */
 export const MAX_CANDIDATES = 250;
+/** find and rerank split larger lists over several requests, up to this many candidates. */
+export const MAX_WIDE_CANDIDATES = 10_000;
+/** Characters of candidate text per request when a list is split (about 15k tokens). */
+export const CHUNK_CHARS = 60_000;
+
+/** Split items into groups of at most `maxCount` and about `maxChars` of text each, in order. */
+export function chunkByBudget<T extends { text: string }>(
+  items: T[],
+  maxCount: number,
+  maxChars = CHUNK_CHARS,
+): T[][] {
+  const groups: T[][] = [];
+  let current: T[] = [];
+  let chars = 0;
+  for (const item of items) {
+    if (current.length > 0 && (current.length >= maxCount || chars + item.text.length > maxChars)) {
+      groups.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(item);
+    chars += item.text.length;
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
 
 /** Per-candidate text cap (characters) to keep request size bounded. */
 export const MAX_CANDIDATE_CHARS = 2000;
@@ -175,6 +201,86 @@ export function choiceAction(
     return probability !== null && probability >= gate.minProbability ? "auto" : "review";
   }
   return confidence !== null && confidence >= gate.minConfidence ? "auto" : "review";
+}
+
+/** Token usage of two requests together. */
+export function addUsage(
+  a: { input_tokens: number; output_tokens: number },
+  b: { input_tokens: number; output_tokens: number },
+) {
+  return { input_tokens: a.input_tokens + b.input_tokens, output_tokens: a.output_tokens + b.output_tokens };
+}
+
+/** Question id of the "does any option fit?" Noul asked next to the Choice `id`. */
+export const fitId = (id: string) => `fits__${id}`;
+
+export interface FittedChoice {
+  /** Chosen option, `noneKey` when the fit question says none fits, undefined with no answer. */
+  key: string | undefined;
+  probability: number | null;
+  confidence: number | null;
+  /** The options' probabilities times the fit, and `noneKey` at 1 − fit: one distribution. */
+  probabilities: Record<string, number>;
+}
+
+const round4 = (n: number) => Number(n.toFixed(4));
+
+/**
+ * Combine a Choice with the separate "does any option fit?" Noul asked in the
+ * same request. TypeSafe advises against a "none of the above" option inside a
+ * Choice; the Noul decides whether any option fits, the Choice only which one.
+ *
+ * - fit < 0.5: `noneKey`, with probability 1 − fit.
+ * - otherwise the Choice's pick, with probability fit × its Choice probability.
+ * - The Noul's confidence is Jev's formula for two outcomes, |2·fit − 1|; a pick's
+ *   confidence is the lower of that and the Choice's.
+ *
+ * `onlyKey` is the single option when there was nothing to choose (no Choice asked).
+ * Without a fit answer the Choice is read alone, as before.
+ */
+export function fittedChoice(
+  // biome-ignore lint/suspicious/noExplicitAny: answer payloads are the SDK's loosely typed union
+  choiceAnswer: any,
+  // biome-ignore lint/suspicious/noExplicitAny: answer payloads are the SDK's loosely typed union
+  fitAnswer: any,
+  noneKey: string,
+  onlyKey?: string,
+): FittedChoice {
+  const picked: string | undefined = onlyKey ?? choiceAnswer?.choice;
+  const choiceProbs: Record<string, number> =
+    onlyKey !== undefined
+      ? { [onlyKey]: 1 }
+      : { ...((choiceAnswer?.probabilities ?? {}) as Record<string, number>) };
+  const choiceConfidence: number | null =
+    onlyKey !== undefined ? 1 : typeof choiceAnswer?.confidence === "number" ? choiceAnswer.confidence : null;
+  const fit: number | null = typeof fitAnswer?.noul === "number" ? fitAnswer.noul : null;
+
+  if (fit === null) {
+    // Only one option and no fit answer: nothing was answered at all.
+    if (onlyKey !== undefined)
+      return { key: undefined, probability: null, confidence: null, probabilities: {} };
+    const p = picked !== undefined ? choiceProbs[picked] : undefined;
+    return {
+      key: picked,
+      probability: typeof p === "number" ? p : null,
+      confidence: choiceConfidence,
+      probabilities: choiceProbs,
+    };
+  }
+  const fitConfidence = round4(Math.abs(2 * fit - 1));
+  const probabilities: Record<string, number> = {};
+  for (const [k, p] of Object.entries(choiceProbs)) probabilities[k] = round4(fit * p);
+  probabilities[noneKey] = round4(1 - fit);
+  if (fit < 0.5) {
+    return { key: noneKey, probability: probabilities[noneKey]!, confidence: fitConfidence, probabilities };
+  }
+  const p = picked !== undefined ? probabilities[picked] : undefined;
+  return {
+    key: picked,
+    probability: typeof p === "number" ? p : null,
+    confidence: choiceConfidence === null ? null : Math.min(choiceConfidence, fitConfidence),
+    probabilities,
+  };
 }
 
 /**

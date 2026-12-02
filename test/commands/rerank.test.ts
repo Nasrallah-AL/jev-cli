@@ -59,6 +59,22 @@ describe("rerank: core", () => {
   });
 });
 
+describe("rerank: core / over 250 candidates", () => {
+  test("splits into requests of up to 250 questions and ranks across all of them", async () => {
+    const candidates = Array.from({ length: 600 }, (_, i) => ({ id: `p ${i}`, text: `t${i}` }));
+    const { ask, calls } = fakeAsk((q) =>
+      Object.fromEntries(
+        Object.keys(q).map((k) => [k, yes(k === "p_555" ? 0.97 : k === "p_12" ? 0.8 : 0.1)]),
+      ),
+    );
+    const out = await runRerank(ask, { query: "q", candidates, topK: 2, min: 0.5 });
+    expect(calls.map((c) => Object.keys(c.questions).length)).toEqual([250, 250, 100]);
+    expect(out.ranked.map((h) => h.id)).toEqual(["p 555", "p 12"]);
+    expect(out.kept).toEqual(["p 555", "p 12"]);
+    expect(out.usage).toEqual({ input_tokens: 30, output_tokens: 6 });
+  });
+});
+
 describe("rerank: cli", () => {
   // noul defaults to 0.05; override two candidate ids
   const h = cliHarness({ auth: yes(0.95), billing: yes(0.6) });

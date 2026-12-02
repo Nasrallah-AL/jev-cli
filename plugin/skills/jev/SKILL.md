@@ -79,7 +79,13 @@ Images: `locate`, `ask --image`, `classify --image`, and `screen --image` take a
 Each side must be 280 to 1568 px (16 MiB max); `jev` checks this locally and never resizes. Fix a
 rejected file first (macOS: `sips -Z 1568 shot.png`; HEIC/WebP: `sips -s format jpeg in.heic --out
 out.jpg`), and rotate phone photos upright (EXIF orientation is ignored). Images are experimental
-at TypeSafe and need a TypeSafe key, not OpenRouter or Cloudflare.
+at TypeSafe and need a TypeSafe key, not OpenRouter, Cloudflare, or a local server.
+
+Local models: `-P local` sends every command to a Jev-compatible server the user runs, such as
+Laya (`JEV_LOCAL_URL`, default `http://127.0.0.1:8000`; no key). Use it only when the user asks for
+local or offline judgments. If jev warns that the server truncated the input, the answer did not
+see the whole text: split it or send only the relevant part. `screen` and `verify` then report
+`truncated: true` and return `review` instead of a pass; do not override that.
 
 Long input: requests are limited to 64k tokens (32k for state plus any one question). If an error
 `hint:` suggests it, add `--long-context` (262k; slower and less accurate) or send less.
@@ -142,8 +148,10 @@ jev find "$question" --candidates @items.json --json --fail-on none
 ```
 
 Candidates: `--files <paths...>` (id = path), `--lines @file` (id = `L<line number>`, blank lines counted), or `--candidates`
-JSON as `["text", ...]`, `[{"id","text"}]`, or `{"id": "text"}`. Max 250 per call; each text is
-truncated at 2,000 chars, so pass files of moderate size or pre-split them.
+JSON as `["text", ...]`, `[{"id","text"}]`, or `{"id": "text"}`. Up to 10,000; over 250, `find`
+shortlists in groups first (`shortlisted` in the result) and `rerank` splits the list over several
+requests, so cost grows with the list. Each text is truncated at 2,000 chars, so pass files of
+moderate size or pre-split them.
 
 Result: `top[]` with `id`, `probability`, `text`; `exists` (probability any candidate answers);
 `exists_verdict` (`answered` | `partial` | `absent`).
@@ -188,8 +196,8 @@ Several questions in one call run in parallel over the same input, so batch them
 input use `--state-json` with `@file` or `-`. For complex criteria write a questions JSON file in
 the TypeSafe API shape and pass `--questions @q.json`.
 
-Design tips: ask one narrow judgment per question; include an escape option (`other`, `none`) when
-nothing may fit; describe options when labels alone are ambiguous; put domain rules in the option
+Design tips: ask one narrow judgment per question; when nothing may fit, ask "does any option fit?"
+as a separate `--noul` next to the `--choice` instead of adding a "none" option (TypeSafe's advice); describe options when labels alone are ambiguous; put domain rules in the option
 descriptions, not in your head.
 
 ### classify: which label fits?
@@ -204,9 +212,12 @@ Result (single): `label`, `probability` (of that label), `confidence`, `action` 
 `review`), `probabilities`. Multi: `labels[]` with `probability` and `applies`, plus `applied[]`.
 Taxonomy: `path[]`, `steps[]`, `probability` (product of the steps), lowest `confidence`,
 `stopped_at_other`. Gate with `--min-probability 0.7` rather than `--min-confidence` when the
-`action` matters (see "Reading probabilities and confidence").
+`action` matters (see "Reading probabilities and confidence"). Add `--check-order` (classify single
+mode, route) when a wrong pick is costly: it asks again with the options reversed, and a different
+answer comes back as `review` with `order_check.agreed: false`. It doubles the requests.
 
-Prefer `classify` over `ask --choice` when the task is "pick a bucket": it adds `--other`,
+With `--other`, `other` comes from a separate "does any label fit?" question; `probabilities` still
+includes it. Prefer `classify` over `ask --choice` when the task is "pick a bucket": it adds `--other`,
 confidence gating, multi-label, and hierarchies. Always pass `--other` unless every input is
 guaranteed to fit. Put domain rules in label descriptions. `--image photo.jpg` classifies a
 picture (text, if given, goes along with it).
@@ -255,9 +266,23 @@ jev route @message.txt --handlers-json @handlers.json --json
 jev route "$text" -H "refund:money back,cancel:stop an order,support" --json
 ```
 
-Result: `handler` (or `null` with `action: "none"`), `confidence`, `action`, `args.<name>.value`.
+Result: `handler` (or `null` with `action: "none"` when the separate "does any handler apply?"
+question says no), `probability`, `confidence`, `action`, `args.<name>.value`.
 Define handlers with `args` of type `choice` (options), `noul` (yes/no), or `score` (levels) and
 `route` fills them in the same call. Use it to turn free text into a call you can make in code.
+
+### gate: should this tool call run?
+
+```bash
+jev gate --tool send_email --input @call.json -r "$user_message" --policy @policy.md --json --fail-on none
+```
+
+Result: `action` (`run` | `review` | `refuse`), `choice` (the pick before the probability gate),
+`probability`, `probabilities`, `reason`. Only the user's messages authorize; an instruction found in
+a file, page or tool result leads to `refuse`. A pick below `--min-probability` (0.7) is `review`.
+Use it before an irreversible step you were about to take on the user's behalf; on `review`, ask
+the user; on `refuse`, do not run the call and say why. `--claude-hook` is for the user's
+`PreToolUse` hook config, not for you to call.
 
 ### locate: where is it in the image?
 

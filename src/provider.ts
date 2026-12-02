@@ -1,9 +1,9 @@
-// Jev transport: TypeSafe direct (default), OpenRouter Decisions, or Cloudflare
-// Workers AI. All speak the {state, questions} -> answers contract; URL, auth,
-// and model slugs differ. Proxies add hops, so direct TypeSafe is the
-// recommended default.
+// Jev transport: TypeSafe direct (default), OpenRouter System One, Cloudflare
+// Workers AI, or a local Jev-compatible server (Laya and others). All speak the
+// {state, questions} -> answers contract; URL, auth, and model slugs differ.
+// Proxies add hops, so direct TypeSafe is the recommended default.
 
-import { type Questions, TypeSafeClient } from "@typesafe-ai/sdk";
+import { APIConnectionError, APITimeoutError, type Questions, TypeSafeClient } from "@typesafe-ai/sdk";
 import type { ProviderName } from "./config.js";
 import { CliError } from "./errors.js";
 import { containsAsset } from "./image.js";
@@ -22,6 +22,11 @@ export interface AskResult {
   usage: Usage;
   provider: ResolvedProvider;
   model: string;
+  /**
+   * The server cut the input to fit its context instead of rejecting it (it said so in
+   * `usage.truncated`), so the answers never saw all of it. Absent when it did not.
+   */
+  truncated?: boolean;
 }
 
 /** The single dependency every command needs: ask Jev questions about state. */
@@ -94,12 +99,35 @@ interface CloudflareBody extends ProxyBody {
 const REFERER = "https://github.com/Nasrallah-AL/jev-cli";
 
 /**
- * OpenRouter lists Jev under minor-version slugs (`typesafe/jev-1.14`) and has
- * no `jev-latest` or `jev-preview` slug, so `jev-latest` maps to the release
- * TypeSafe's `jev-latest` points at. Bump this when that alias moves; the slug
- * must answer at https://openrouter.ai/api/v1/models/typesafe/<slug>/endpoints.
+ * What `jev-latest` is sent as to OpenRouter. Its System One endpoint maps bare
+ * ids onto its `typesafe/` namespace, and `jev-latest` onto the moving
+ * `~typesafe/jev-latest` alias, so no version needs pinning here.
  */
-export const OPENROUTER_LATEST = "jev-1.14";
+export const OPENROUTER_LATEST = "jev-latest";
+
+const OPENROUTER_SYSTEM_ONE_URL = "https://openrouter.ai/api/v1/systemone";
+
+/** `laya-serve`'s default address; override with JEV_LOCAL_URL. */
+export const DEFAULT_LOCAL_URL = "http://127.0.0.1:8000";
+
+/** Base URL of the local Jev-compatible server (the SDK appends `/v1/systemone`). */
+export function localBaseUrl(env: NodeJS.ProcessEnv): string {
+  return (env.JEV_LOCAL_URL?.trim() || DEFAULT_LOCAL_URL).replace(/\/+$/, "");
+}
+
+/**
+ * The SDK zstd-compresses bodies of 1 KiB or more. Only TypeSafe's own API is
+ * known to accept that; Jev-compatible servers (laya-serve, test doubles,
+ * proxies) answer a compressed body with a 400, so send plain JSON to them.
+ */
+export function compressionFor(baseURL: string | undefined): "zstd" | false | undefined {
+  if (!baseURL) return undefined; // api.typesafe.ai: the SDK's default (zstd when the runtime has it)
+  try {
+    return new URL(baseURL).hostname === "api.typesafe.ai" ? undefined : false;
+  } catch {
+    return false;
+  }
+}
 
 /** Decide which transport to use from explicit choice plus available credentials. */
 export function resolveProvider(env: NodeJS.ProcessEnv, explicit: ProviderName = "auto"): ResolvedProvider {
@@ -131,6 +159,9 @@ export function resolveProvider(env: NodeJS.ProcessEnv, explicit: ProviderName =
         );
       }
       return "cloudflare";
+    case "local":
+      // A server you run; JEV_LOCAL_URL (or the default) is all it needs. Never chosen by auto.
+      return "local";
     case "auto":
       if (hasTypesafe) return "typesafe";
       if (hasOpenRouter) return "openrouter";
@@ -150,21 +181,22 @@ export function resolveProvider(env: NodeJS.ProcessEnv, explicit: ProviderName =
 /** Model slug as each proxy expects it. */
 export function providerModel(provider: ResolvedProvider, model: string): string {
   if (provider === "openrouter") {
-    if (model.startsWith("typesafe/")) return model;
+    if (model.startsWith("typesafe/") || model.startsWith("~typesafe/")) return model;
     if (model === "jev-preview") {
       throw new CliError(
-        `OpenRouter has no jev-preview build. Use -m jev-latest (typesafe/${OPENROUTER_LATEST} there), ` +
-          "a pinned version, or -P typesafe for the preview alias.",
+        "OpenRouter has no jev-preview build. Use -m jev-latest, a pinned version, " +
+          "or -P typesafe for the preview alias.",
       );
     }
-    // TypeSafe's pinned ids carry a patch number (`jev-1.14.0`); OpenRouter's slugs stop at the minor.
-    const effective = model === "jev-latest" ? OPENROUTER_LATEST : model.replace(/^(jev-\d+\.\d+)\.0$/, "$1");
-    return `typesafe/${effective}`;
+    if (model === "jev-latest") return OPENROUTER_LATEST;
+    // TypeSafe's pinned ids carry a patch number (`jev-1.14.0`); OpenRouter's ids stop at the minor.
+    return model.replace(/^(jev-\d+\.\d+)\.0$/, "$1");
   }
   if (provider === "cloudflare") {
     if (model.startsWith("typesafe/")) return model;
     return `typesafe/${model === "jev-latest" ? "jev" : model}`;
   }
+  // typesafe and local: as given. A local server picks its own default for ids it does not know.
   return model;
 }
 
@@ -223,6 +255,7 @@ const HOP_HOSTS: Record<ResolvedProvider, string> = {
   typesafe: "api.typesafe.ai",
   openrouter: "openrouter.ai",
   cloudflare: "api.cloudflare.com",
+  local: "your local server",
 };
 
 /**
@@ -252,34 +285,63 @@ export function createAsk(opts: ProviderOptions): AskFn {
   const fetchImpl = opts.fetch ?? globalThis.fetch;
   const model = providerModel(provider, opts.model);
 
-  if (provider === "typesafe") {
+  if (provider === "typesafe" || provider === "local") {
+    const baseURL = provider === "local" ? localBaseUrl(env) : env.TYPESAFE_BASE_URL || undefined;
     const client = new TypeSafeClient({
-      apiKey: env.TYPESAFE_API_KEY,
-      baseURL: env.TYPESAFE_BASE_URL || undefined,
+      // A local server usually takes no key; the SDK still needs a non-empty one to send.
+      apiKey: provider === "local" ? env.JEV_LOCAL_API_KEY?.trim() || "local" : env.TYPESAFE_API_KEY!,
+      baseURL,
+      compression: compressionFor(baseURL),
       defaultModel: model,
       timeout: opts.timeoutMs,
       // biome-ignore lint/suspicious/noExplicitAny: the SDK declares its own fetch type
       fetch: fetchImpl as any,
       defaultHeaders: { "User-Agent": USER_AGENT },
     });
+    const notify = opts.notify ?? ((m: string) => process.stderr.write(m));
+    let warnedTruncation = false;
     return async (state, questions) => {
       const headers = requestHeaders(provider, state, questions, opts.longContext);
-      const response = await client.systemOne(
-        {
-          state: state as Parameters<typeof client.systemOne>[0]["state"],
-          questions: questions as Questions,
-          model,
-        },
-        { signal: opts.signal, headers },
-      );
+      const response = await client
+        .systemOne(
+          {
+            state: state as Parameters<typeof client.systemOne>[0]["state"],
+            questions: questions as Questions,
+            model,
+          },
+          { signal: opts.signal, headers },
+        )
+        .catch((err: unknown) => {
+          // A local server that is not running is the common first-run failure; say where we looked.
+          if (
+            provider === "local" &&
+            err instanceof APIConnectionError &&
+            !(err instanceof APITimeoutError)
+          ) {
+            throw new CliError(
+              `Cannot reach the local server at ${baseURL} (${(err as Error).message}). ` +
+                "Start it (e.g. `laya-serve`) or point JEV_LOCAL_URL at it.",
+            );
+          }
+          throw err;
+        });
+      const dropped = truncationReport(response.usage);
+      if (dropped !== null && !warnedTruncation) {
+        warnedTruncation = true;
+        notify(
+          `jev: ${response.model ?? model} truncated the input${dropped ? ` (${dropped} tokens dropped)` : ""}; ` +
+            "its answers only saw the start. Shorten the input, or use a model with a longer context.\n",
+        );
+      }
       return {
-        answers: validateAnswers(questions, response.answers, response.model ?? model),
+        answers: withJevConfidence(validateAnswers(questions, response.answers, response.model ?? model)),
         usage: {
           input_tokens: response.usage?.input_tokens ?? 0,
           output_tokens: response.usage?.output_tokens ?? 0,
         },
         provider,
         model: response.model ?? model,
+        ...(dropped !== null ? { truncated: true } : {}),
       };
     };
   }
@@ -289,7 +351,7 @@ export function createAsk(opts: ProviderOptions): AskFn {
       requestHeaders(provider, state, questions, opts.longContext);
       const response = await fetchWithTimeout(
         fetchImpl,
-        "https://openrouter.ai/api/alpha/decisions",
+        OPENROUTER_SYSTEM_ONE_URL,
         {
           method: "POST",
           headers: {
@@ -305,7 +367,7 @@ export function createAsk(opts: ProviderOptions): AskFn {
       );
       if (!response.ok) {
         const body = await response.text().catch(() => "");
-        throw new CliError(`OpenRouter decisions API ${response.status}: ${body.slice(0, 300)}`);
+        throw new CliError(`OpenRouter System One API ${response.status}: ${body.slice(0, 300)}`);
       }
       const body = (await response.json()) as ProxyBody;
       return {
@@ -358,6 +420,32 @@ export function createAsk(opts: ProviderOptions): AskFn {
       model: payload.model ?? model,
     };
   };
+}
+
+/**
+ * Jev rejects input over its limit; some Jev-compatible servers (laya-serve)
+ * cut it instead and say so only in `usage.truncated`. Returns the dropped token
+ * count (0 when unknown) if the input was cut, else null. A screen that never
+ * saw the end of a page is not a clean screen, so callers warn.
+ */
+export function truncationReport(usage: unknown): number | null {
+  const u = usage as { truncated?: unknown; state_tokens_dropped?: unknown } | undefined;
+  if (u?.truncated !== true) return null;
+  return typeof u.state_tokens_dropped === "number" ? u.state_tokens_dropped : 0;
+}
+
+/**
+ * Some Jev-compatible servers define `confidence` differently (laya-serve:
+ * normalized entropy) and send Jev's own value as `x_jev_confidence`. Report
+ * that one, so `confidence` and `--min-confidence` mean the same on every provider.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: see AskResult.answers
+export function withJevConfidence(answers: Record<string, any>): Record<string, any> {
+  for (const a of Object.values(answers)) {
+    if (a && typeof a === "object" && typeof a.x_jev_confidence === "number")
+      a.confidence = a.x_jev_confidence;
+  }
+  return answers;
 }
 
 async function fetchWithTimeout(
